@@ -44,6 +44,18 @@ class LecturasTests(TestCase):
             "idVehiculo": self.v.pk, "nombreSensor": "x", "tipoSensor": "TEMP", "valor": "Infinity"})
         self.assertEqual((r.status_code, Lectura.objects.count()), (400, 0))
 
+    def test_guardar_lectura_actualiza_nivel_y_estado_del_sensor(self):
+        s_temp = crear_sensor(self.v, nivel=10, tipo="TEMP", nombre="Temperatura refrigerante", estado="OK")
+        s_rpm = crear_sensor(self.v, nivel=5, tipo="RPM", nombre="Tacómetro motor", estado="OK")
+        # 1. Coincidencia exacta por nombre de sensor
+        self.enviar(nombreSensor="Temperatura refrigerante", tipoSensor="TEMP", valor="95", unidad="°C")
+        s_temp.refresh_from_db()
+        self.assertEqual((s_temp.nivel, s_temp.estado), (75, "FALLA"))
+        # 2. Coincidencia por tipo de sensor cuando el nombre que envía el ELM327 varía
+        self.enviar(nombreSensor="RPM OBD2", tipoSensor="RPM", valor="1800", unidad="rpm")
+        s_rpm.refresh_from_db()
+        self.assertEqual((s_rpm.nivel, s_rpm.estado), (50, "ADVERTENCIA"))
+
     def test_errores(self):
         self.assertEqual(self.enviar(idVehiculo=9999).json(), {"ok": False, "mensaje": "Vehículo no encontrado."})
         r = Client(raise_request_exception=False).post("/api/obd2/lecturas", {
@@ -186,3 +198,8 @@ class ConectarTests(TestCase):
                  "estado": "FALLA"}]})
         self.assertEqual(Lectura.objects.count(), 2)
         self.assertEqual(Alerta.objects.get().mensaje, "Falla crítica en ECT: nivel 75% (75.0 °C).")
+        # Verifica que conectar también sincronizó sensores.Nivel y Estado en la base de datos
+        niveles = dict(v1.sensores.values_list("nombre_sensor", "nivel"))
+        estados = dict(v1.sensores.values_list("nombre_sensor", "estado"))
+        self.assertEqual(niveles, {"MAF": 0, "ECT": 75})
+        self.assertEqual(estados, {"MAF": "OK", "ECT": "FALLA"})

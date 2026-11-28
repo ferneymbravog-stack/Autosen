@@ -9,7 +9,9 @@ import random
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
-from api.obd2 import calcular_nivel, crear_alerta_si_corresponde, estado_por_nivel, unidad_de, valor_simulado
+from api.obd2 import (actualizar_sensor_desde_lectura, calcular_nivel, crear_alerta_si_corresponde, estado_por_nivel,
+                      unidad_de, valor_simulado)
+from core.api_token import generar_token, token_api
 from core.auth import admin_actual, cifrar_contrasena, cliente_actual, cliente_requerido, verificar_contrasena
 from core.consultas import igual_mysql, placa_duplicada
 from core.http import metodos, parametro
@@ -94,7 +96,9 @@ def login(request):
         return respuesta_json({"ok": False, "mensaje": "Correo o contraseña incorrectos."})
     if cliente.estado == "bloqueado":
         return respuesta_json({"ok": False, "mensaje": "Tu cuenta está bloqueada. Contacta al administrador."})
-    return respuesta_json({"ok": True, "mensaje": "Bienvenido.", "cliente": cliente_info(cliente)})
+    # "token" es una clave nueva: la app la guarda y la envía en "Authorization: Bearer <token>".
+    return respuesta_json({"ok": True, "mensaje": "Bienvenido.", "cliente": cliente_info(cliente),
+                           "token": generar_token(cliente)})
 
 
 def datos_cliente_json(correo: str) -> dict:
@@ -104,9 +108,10 @@ def datos_cliente_json(correo: str) -> dict:
         return {"ok": False, "mensaje": "Cliente no encontrado."}
     vehiculos_json = []
     sensores_ok = advertencias = fallas = total_sensores = 0
-    for v in Vehiculo.objects.filter(cliente=cliente):
+    # prefetch_related: 2 consultas en total en lugar de una por vehículo (N+1).
+    for v in Vehiculo.objects.filter(cliente=cliente).prefetch_related("sensores"):
         sensores_json = []
-        for s in Sensor.objects.filter(vehiculo=v):
+        for s in v.sensores.all():
             if s.nivel < 40:
                 sensores_ok += 1
             elif s.nivel < 70:
@@ -140,6 +145,7 @@ def datos_cliente_json(correo: str) -> dict:
 
 
 @csrf_exempt
+@token_api(correo_kw="correo")
 @metodos("GET")
 def datos_cliente(request, correo):
     """Equivale a ApiController.datosCliente."""
@@ -147,6 +153,7 @@ def datos_cliente(request, correo):
 
 
 @csrf_exempt
+@token_api(correo_param="correo")
 @metodos("POST")
 def crear_vehiculo(request):
     """Equivale a ApiController.crearVehiculo, con las validaciones comunes (lote A)."""
@@ -181,6 +188,7 @@ def crear_vehiculo(request):
 
 
 @csrf_exempt
+@token_api(correo_param="correo")
 @metodos("POST")
 def simular(request):
     """Equivale a ApiController.simularLecturas: suma a cada sensor un delta aleatorio entre -6 y 25."""
@@ -188,11 +196,11 @@ def simular(request):
     cliente = buscar_cliente(correo)
     if cliente is None:
         return respuesta_json({"ok": False, "mensaje": "Cliente no encontrado."})
-    for v in Vehiculo.objects.filter(cliente=cliente):
-        for s in Sensor.objects.filter(vehiculo=v):
-            delta = random.randint(-6, 25)  # ThreadLocalRandom.nextInt(-6, 26)
-            s.nivel = max(0, min(100, s.nivel + delta))
-            s.save()
+    for s in Sensor.objects.filter(vehiculo__cliente=cliente).order_by("vehiculo_id", "id_sensor"):
+        delta = random.randint(-6, 25)  # ThreadLocalRandom.nextInt(-6, 26)
+        s.nivel = max(0, min(100, s.nivel + delta))
+        s.estado = estado_por_nivel(s.nivel)
+        s.save(update_fields=["nivel", "estado"])
     return respuesta_json(datos_cliente_json(correo))
 
 
@@ -214,6 +222,7 @@ def lectura_json(lectura: Lectura, con_id: bool = True) -> dict:
 
 
 @csrf_exempt
+@token_api(vehiculo_param="idVehiculo")
 @metodos("POST")
 def guardar_lectura(request):
     """Equivale a Obd2Controller.guardarLectura (lecturas reales del ELM327 enviadas por la app)."""
@@ -238,6 +247,8 @@ def guardar_lectura(request):
         estado=estado_por_nivel(nivel),
         fecha_lectura=ahora(),
     )
+    # La lectura actualiza el nivel del sensor (dashboard, /sensores y reportes leen sensores.Nivel).
+    actualizar_sensor_desde_lectura(vehiculo, nombre_sensor, tipo_sensor, nivel)
     crear_alerta_si_corresponde(vehiculo, nombre_sensor, tipo_sensor, valor, nivel,
                                 "" if unidad is None else " " + unidad)
     return respuesta_json({"ok": True, "mensaje": "Lectura registrada.", "idLectura": lectura.id_lectura,
@@ -245,6 +256,7 @@ def guardar_lectura(request):
 
 
 @csrf_exempt
+@token_api(vehiculo_kw="id")
 @metodos("GET", "POST")
 def elm(request, id):
     """Equivale a Obd2Controller.guardarElm (POST) y obtenerElm (GET)."""
@@ -272,6 +284,7 @@ def elm(request, id):
 
 
 @csrf_exempt
+@token_api(vehiculo_kw="id_vehiculo")
 @metodos("GET")
 def historial(request, id_vehiculo):
     """Equivale a Obd2Controller.historial: todas las lecturas del vehículo, de la más reciente a la más antigua."""
@@ -280,6 +293,7 @@ def historial(request, id_vehiculo):
 
 
 @csrf_exempt
+@token_api(vehiculo_kw="id_vehiculo")
 @metodos("GET")
 def alertas(request, id_vehiculo):
     """Equivale a Obd2Controller.alertas: mira solo las 50 alertas más recientes de todo el sistema."""
@@ -301,6 +315,7 @@ def alertas(request, id_vehiculo):
 
 
 @csrf_exempt
+@token_api(vehiculo_kw="id_vehiculo")
 @metodos("GET")
 def ultima(request, id_vehiculo):
     """Equivale a Obd2Controller.ultima: las 30 lecturas más recientes del vehículo."""
@@ -341,6 +356,10 @@ def conectar(request):
         estado = estado_por_nivel(nivel)
         Lectura.objects.create(vehiculo=v, placa_historica=v.placa, nombre_sensor=s.nombre_sensor, tipo_sensor=tipo,
                                valor=valor, unidad=unidad, nivel=nivel, estado=estado, fecha_lectura=ahora())
+        # Sincroniza sensores.Nivel con la lectura recién tomada.
+        s.nivel = nivel
+        s.estado = estado
+        s.save(update_fields=["nivel", "estado"])
         crear_alerta_si_corresponde(v, s.nombre_sensor, tipo, valor, nivel, " " + unidad)
         lecturas.append({"nombreSensor": s.nombre_sensor, "tipoSensor": tipo, "valor": valor, "unidad": unidad,
                          "nivel": nivel, "estado": estado})

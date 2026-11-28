@@ -8,7 +8,7 @@ conserva así a propósito (docs/PENDIENTES.md).
 """
 import random
 
-from core.models import Alerta, Vehiculo
+from core.models import Alerta, Sensor, Vehiculo
 from core.patrones.observador import alerta_critica
 from core.utilidades import ahora, double_java, redondear_java
 
@@ -94,6 +94,26 @@ def unidad_de(tipo: str | None) -> str:
 
 def estado_por_nivel(nivel: int) -> str:
     return "OK" if nivel < 40 else "ADVERTENCIA" if nivel < 70 else "FALLA"
+
+
+def actualizar_sensor_desde_lectura(vehiculo: Vehiculo, nombre_sensor: str, tipo_sensor: str, nivel: int) -> Sensor | None:
+    """
+    Copia el nivel de una lectura al sensor del vehículo (sensores.Nivel y Estado).
+
+    Busca primero por nombre (sin distinguir mayúsculas) y, si no hay, por tipo de sensor.
+    Si el vehículo no tiene un sensor que coincida no crea ninguno: la lectura queda solo
+    en el historial, como antes.
+    """
+    sensores = Sensor.objects.filter(vehiculo=vehiculo)
+    sensor = sensores.filter(nombre_sensor__iexact=(nombre_sensor or "").strip()).first()
+    if sensor is None and tipo_sensor:
+        sensor = sensores.filter(tipo_sensor__iexact=tipo_sensor.strip()).first()
+    if sensor is None:
+        return None
+    sensor.nivel = nivel
+    sensor.estado = estado_por_nivel(nivel)
+    sensor.save(update_fields=["nivel", "estado"])
+    return sensor
 
 
 def crear_alerta_si_corresponde(vehiculo: Vehiculo | int | None, nombre_sensor: str, tipo_sensor: str, valor: float,
