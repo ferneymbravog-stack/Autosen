@@ -1,7 +1,8 @@
 from unittest import mock
 
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 
+from core.api_token import cliente_desde_token, generar_token
 from core.models import Cliente, Sensor, Vehiculo
 from core.tests.fabricas import CLAVE, crear_cliente, crear_sensor, crear_vehiculo
 
@@ -34,7 +35,9 @@ class AuthApiTests(TestCase):
         c = crear_cliente()
         bloqueado = crear_cliente(correo="b@test.com", estado="bloqueado")
         ok = self.client.post("/api/auth/login", {"correo": "joel@test.com", "contrasena": CLAVE})
-        self.assertEqual(ok.json(), {"ok": True, "mensaje": "Bienvenido.", "cliente": info(c)})
+        datos = ok.json()
+        self.assertEqual((datos["ok"], datos["mensaje"], datos["cliente"]), (True, "Bienvenido.", info(c)))
+        self.assertEqual(cliente_desde_token(datos["token"]), c)
         self.assertNotIn("cliente_id", self.client.session)
         mal = self.client.post("/api/auth/login", {"correo": "joel@test.com", "contrasena": "mala"})
         self.assertEqual(mal.json(), {"ok": False, "mensaje": "Correo o contraseña incorrectos."})
@@ -152,3 +155,52 @@ class ApiValidacionesTests(TestCase):  # lote A
         self.assertEqual(sorted(Vehiculo.objects.values_list("tipo_placa", flat=True)), ["oficial", "particular", "publico"])
         r = self.client.post("/api/vehiculos/crear", {**base, "placa": "ABC999", "tipoPlaca": "taxi"})
         self.assertEqual(r.json(), {"ok": False, "mensaje": "Selecciona un tipo de placa válido."})
+
+
+class TokenApiTests(TestCase):
+    def setUp(self):
+        self.joel = crear_cliente(correo="joel@test.com")
+        self.ana = crear_cliente(correo="ana@test.com")
+        self.v_joel = crear_vehiculo(self.joel, placa="JKL111")
+        self.v_ana = crear_vehiculo(self.ana, placa="ANA222")
+        self.token_joel = generar_token(self.joel)
+
+    def test_token_valido_permite_acceso_por_bearer_y_cabecera(self):
+        r1 = self.client.get(f"/api/cliente/{self.joel.correo}", HTTP_AUTHORIZATION=f"Bearer {self.token_joel}")
+        self.assertTrue(r1.json()["ok"])
+        r2 = self.client.get(f"/api/obd2/historial/{self.v_joel.pk}", HTTP_X_API_TOKEN=self.token_joel)
+        self.assertTrue(r2.json()["ok"])
+
+    def test_token_impide_acceder_a_otro_cliente_o_vehiculo(self):
+        r_otro_c = self.client.get(f"/api/cliente/{self.ana.correo}", HTTP_AUTHORIZATION=f"Bearer {self.token_joel}")
+        self.assertEqual((r_otro_c.status_code, r_otro_c.json()["ok"]), (403, False))
+
+        r_otro_v = self.client.get(f"/api/obd2/historial/{self.v_ana.pk}", HTTP_AUTHORIZATION=f"Bearer {self.token_joel}")
+        self.assertEqual((r_otro_v.status_code, r_otro_v.json()["ok"]), (403, False))
+
+        r_lec = self.client.post(
+            "/api/obd2/lecturas",
+            {"idVehiculo": self.v_ana.pk, "nombreSensor": "RPM", "tipoSensor": "RPM", "valor": "1200"},
+            HTTP_AUTHORIZATION=f"Bearer {self.token_joel}",
+        )
+        self.assertEqual((r_lec.status_code, r_lec.json()["ok"]), (403, False))
+
+    def test_token_invalido_o_expirado_o_cuenta_bloqueada_rechaza_401(self):
+        r_malo = self.client.get(f"/api/cliente/{self.joel.correo}", HTTP_AUTHORIZATION="Bearer token-falso")
+        self.assertEqual((r_malo.status_code, r_malo.json()["ok"]), (401, False))
+
+        with override_settings(API_TOKEN_DURACION_SEG=-1):
+            r_exp = self.client.get(f"/api/cliente/{self.joel.correo}", HTTP_AUTHORIZATION=f"Bearer {self.token_joel}")
+            self.assertEqual(r_exp.status_code, 401)
+
+        self.joel.estado = "bloqueado"
+        self.joel.save()
+        r_bloq = self.client.get(f"/api/cliente/{self.joel.correo}", HTTP_AUTHORIZATION=f"Bearer {self.token_joel}")
+        self.assertEqual(r_bloq.status_code, 401)
+
+    @override_settings(API_TOKEN_OBLIGATORIO=True)
+    def test_modo_produccion_exige_token(self):
+        sin_tok = self.client.get(f"/api/cliente/{self.joel.correo}")
+        self.assertEqual((sin_tok.status_code, sin_tok.json()), (401, {"ok": False, "mensaje": "Token de acceso requerido."}))
+        con_tok = self.client.get(f"/api/cliente/{self.joel.correo}", HTTP_AUTHORIZATION=f"Bearer {self.token_joel}")
+        self.assertEqual((con_tok.status_code, con_tok.json()["ok"]), (200, True))
