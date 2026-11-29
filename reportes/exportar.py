@@ -12,6 +12,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from django.conf import settings
+from django.db.models import Count
 from openpyxl import Workbook
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
@@ -59,29 +60,27 @@ def csv_reporte(tipo: str) -> str:
     fila = csv.writer(salida, lineterminator=FIN_LINEA).writerow
     if tipo == "clientes":
         fila(["ID", "Nombre", "Correo", "Estado", "Vehiculos"])
-        for c in Cliente.objects.all():
-            fila([c.id_cliente, _nombre_completo(c), _nr(c.correo), _nr(c.estado), c.vehiculos.count()])
+        for c in Cliente.objects.annotate(total_vehiculos=Count("vehiculos")).order_by("id_cliente"):
+            fila([c.id_cliente, _nombre_completo(c), _nr(c.correo), _nr(c.estado), c.total_vehiculos])
     elif tipo == "sensores":
         fila(["Sensor", "Tipo", "Nivel", "Estado", "Vehiculo", "Cliente"])
-        for s in Sensor.objects.all():
+        for s in Sensor.objects.select_related("vehiculo__cliente"):
             estado = "OK" if s.nivel < 40 else "Advertencia" if s.nivel < 70 else "Falla"
             vehiculo = _nr(s.vehiculo.nombre_vehiculo) if s.vehiculo else "-"
             cliente = _nr(s.vehiculo.cliente.nombre_cliente) if s.vehiculo and s.vehiculo.cliente else "-"
             fila([_nr(s.nombre_sensor), _nr(s.tipo_sensor), s.nivel, estado, vehiculo, cliente])
     elif tipo == "fallas":
         fila(["Vehiculo", "Placa", "Cliente", "Sensor", "Nivel", "Tipo Dano"])
-        for s in Sensor.objects.all():
-            if s.nivel >= 70:
-                vehiculo = _nr(s.vehiculo.nombre_vehiculo) if s.vehiculo else "-"
-                placa = _nr(s.vehiculo.placa) if s.vehiculo else "-"
-                cliente = _nr(s.vehiculo.cliente.nombre_cliente) if s.vehiculo and s.vehiculo.cliente else "-"
-                tipo_dano = s.tipo_dano if s.tipo_dano is not None else "-"
-                fila([vehiculo, placa, cliente, _nr(s.nombre_sensor), s.nivel, tipo_dano])
+        for s in Sensor.objects.filter(nivel__gte=70).select_related("vehiculo__cliente"):
+            vehiculo = _nr(s.vehiculo.nombre_vehiculo) if s.vehiculo else "-"
+            placa = _nr(s.vehiculo.placa) if s.vehiculo else "-"
+            cliente = _nr(s.vehiculo.cliente.nombre_cliente) if s.vehiculo and s.vehiculo.cliente else "-"
+            tipo_dano = s.tipo_dano if s.tipo_dano is not None else "-"
+            fila([vehiculo, placa, cliente, _nr(s.nombre_sensor), s.nivel, tipo_dano])
     elif tipo == "bloqueados":
         fila(["Nombre", "Correo", "Vehiculos"])
-        for c in Cliente.objects.all():
-            if c.estado == "bloqueado":
-                fila([_nombre_completo(c), _nr(c.correo), c.vehiculos.count()])
+        for c in Cliente.objects.filter(estado="bloqueado").annotate(total_vehiculos=Count("vehiculos")).order_by("id_cliente"):
+            fila([_nombre_completo(c), _nr(c.correo), c.total_vehiculos])
     texto = salida.getvalue()
     return "\ufeff" + texto if texto else ""
 
@@ -100,7 +99,7 @@ def excel_reporte(clientes, sensores) -> bytes:
     hoja.title = "Clientes"
     _fila(hoja, "ID", "Nombre", "Correo", "Estado", "Vehículos")
     for c in clientes:
-        _fila(hoja, c.id_cliente, _nombre_completo(c), _nr(c.correo), _nr(c.estado), c.vehiculos.count())
+        _fila(hoja, c.id_cliente, _nombre_completo(c), _nr(c.correo), _nr(c.estado), len(c.vehiculos.all()))
 
     hoja = libro.create_sheet("Sensores")
     _fila(hoja, "Sensor", "Tipo", "Vehículo", "Cliente", "Nivel", "Estado", "Diagnóstico")
@@ -113,14 +112,14 @@ def excel_reporte(clientes, sensores) -> bytes:
     # Las dos últimas hojas cuentan lo mismo que /admin/reportes-filtrado (revisión final del lote A).
     hoja = libro.create_sheet("Vehículos con fallas")
     _fila(hoja, "Vehículo", "Placa", "Cliente")
-    for v in vehiculos_con_falla(vehiculos_de(Vehiculo.objects.all(), clientes), sensores):
+    for v in vehiculos_con_falla(vehiculos_de(Vehiculo.objects.select_related("cliente"), clientes), sensores):
         _fila(hoja, _nr(v.nombre_vehiculo), _nr(v.placa), _nombre_completo(v.cliente))
 
     hoja = libro.create_sheet("Clientes bloqueados")
     _fila(hoja, "Nombre", "Correo", "Vehículos")
     for c in clientes:
         if c.estado == "bloqueado":
-            _fila(hoja, _nombre_completo(c), _nr(c.correo), c.vehiculos.count())
+            _fila(hoja, _nombre_completo(c), _nr(c.correo), len(c.vehiculos.all()))
 
     salida = BytesIO()
     libro.save(salida)
@@ -133,10 +132,10 @@ def excel_reporte(clientes, sensores) -> bytes:
 def datos_pdf_general(params: dict) -> tuple[list, list]:
     """Clientes y sensores del PDF general con los mismos filtros que la vista y el Excel (F5)."""
     nivel_min, nivel_max = normalizar_rango(params.get("nivelMin"), params.get("nivelMax"))
-    clientes = filtrar_clientes(list(Cliente.objects.all()), params.get("q"), params.get("estadoCliente"),
-                                params.get("marca"), params.get("tipoPlaca"))
-    sensores = filtrar_sensores(list(Sensor.objects.all()), params.get("estadoSensor"), params.get("tipoSensor"),
-                                nivel_min, nivel_max)
+    clientes = filtrar_clientes(list(Cliente.objects.prefetch_related("vehiculos")), params.get("q"),
+                                params.get("estadoCliente"), params.get("marca"), params.get("tipoPlaca"))
+    sensores = filtrar_sensores(list(Sensor.objects.select_related("vehiculo__cliente")), params.get("estadoSensor"),
+                                params.get("tipoSensor"), nivel_min, nivel_max)
     return clientes, limitar_a_clientes(sensores, clientes, params)
 
 
@@ -208,7 +207,7 @@ def pdf_general(clientes, sensores) -> bytes:
     ancho = doc.width
     estilo_seccion = _estilo("seccion", "Helvetica-Bold", 13, AZUL_OSCURO)
 
-    filas_clientes = [[c.id_cliente, _nombre_completo(c), c.correo, c.estado, c.vehiculos.count()] for c in clientes]
+    filas_clientes = [[c.id_cliente, _nombre_completo(c), c.correo, c.estado, len(c.vehiculos.all())] for c in clientes]
     # En la tabla de clientes el estado va en verde si está activo y en negro si no.
     tabla_clientes = _tabla(["ID", "Nombre", "Correo", "Estado", "Vehículos"], filas_clientes, ancho, 3,
                             color_estado=lambda estado: VERDE if estado == "activo" else NEGRO)
@@ -240,7 +239,7 @@ def pdf_cliente(cliente) -> bytes:
     salida, doc = _documento(A4)
     ancho = doc.width
     elementos = [*_encabezado(f"{_nr(cliente.nombre_cliente)} {_nr(cliente.apellido_cliente)}", ancho), *_fecha()]
-    for v in cliente.vehiculos.all():
+    for v in cliente.vehiculos.prefetch_related("sensores"):
         elementos.append(Spacer(1, SALTO_LINEA))
         elementos.append(_parrafo(f"{texto_java(v.nombre_vehiculo)} — {texto_java(v.marca)}",
                                   "Helvetica-Bold", 13, AZUL_OSCURO))

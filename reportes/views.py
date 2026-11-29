@@ -20,7 +20,7 @@ TIPO_EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 def vehiculos_con_fallas(con_nivel_nulo_como_cero: bool) -> list:
     umbrales = UmbralesReporte.INSTANCIA
     resultado = []
-    for v in Vehiculo.objects.all():
+    for v in Vehiculo.objects.select_related("cliente").prefetch_related("sensores"):
         for s in v.sensores.all():
             nivel = nz_nivel(s) if con_nivel_nulo_como_cero else s.nivel
             if nivel is not None and umbrales.es_falla(nivel):
@@ -29,13 +29,19 @@ def vehiculos_con_fallas(con_nivel_nulo_como_cero: bool) -> list:
     return resultado
 
 
+def _sensores_con_relaciones() -> list:
+    """Sensores con su vehículo y cliente en una sola consulta (JOIN), para las tablas de los reportes."""
+    return list(Sensor.objects.select_related("vehiculo__cliente"))
+
+
 @admin_requerido
 @metodos("GET")
 def reportes(request):
     """Equivale a AdminController.reportes + cargarDatosReportes."""
-    clientes = list(Cliente.objects.all())
-    sensores = list(Sensor.objects.all())
+    clientes = list(Cliente.objects.prefetch_related("vehiculos"))
+    sensores = _sensores_con_relaciones()
     umbrales = UmbralesReporte.INSTANCIA
+    marcas = Vehiculo.objects.values_list("marca", flat=True)
     contexto = {
         "clientes": clientes,
         "todosSensores": sensores,
@@ -50,7 +56,7 @@ def reportes(request):
         "q": "", "estadoCliente": "", "estadoSensor": "", "tipoSensor": "", "marca": "", "tipoPlaca": "",
         "nivelMin": None, "nivelMax": None, "ordenarPor": "",
         "tiposSensor": sorted({s.tipo_sensor for s in sensores if s.tipo_sensor and s.tipo_sensor.strip()}),
-        "marcas": sorted({v.marca for v in Vehiculo.objects.all() if v.marca and v.marca.strip()}),
+        "marcas": sorted({m for m in marcas if m and m.strip()}),
         "tiposPlaca": list(TIPOS_PLACA),
     }
     return render(request, "admin/reportes.html", contexto)
@@ -61,12 +67,11 @@ def reportes(request):
 def reportes_filtrado(request):
     """Equivale a ReporteController.listaReportes (con el filtro de tipo de placa aplicado, F5)."""
     filtros = parametros_filtro(request)
-    todos = list(Sensor.objects.all())
     # Misma selección que el Excel y el PDF (F5); los totales cuentan solo lo filtrado (lote A).
     clientes, seleccion = datos_pdf_general(filtros)
     sensores = ordenar_sensores(seleccion, filtros["ordenarPor"])
     umbrales = UmbralesReporte.INSTANCIA
-    vehiculos = vehiculos_de(Vehiculo.objects.all(), clientes)
+    vehiculos = vehiculos_de(Vehiculo.objects.select_related("cliente"), clientes)
     contexto = {
         "clientes": clientes,
         "todosSensores": sensores,
@@ -79,8 +84,9 @@ def reportes_filtrado(request):
         "totalAdvertencias": sum(1 for s in sensores if umbrales.es_advertencia(nz_nivel(s))),
         **filtros,
         # Orden de aparición (LinkedHashSet en Java), a diferencia de /admin/reportes que los ordena.
-        "tiposSensor": list(dict.fromkeys(s.tipo_sensor for s in todos if s.tipo_sensor is not None)),
-        "marcas": list(dict.fromkeys(v.marca for v in Vehiculo.objects.all() if v.marca is not None)),
+        "tiposSensor": list(dict.fromkeys(
+            t for t in Sensor.objects.values_list("tipo_sensor", flat=True) if t is not None)),
+        "marcas": list(dict.fromkeys(m for m in Vehiculo.objects.values_list("marca", flat=True) if m is not None)),
         "tiposPlaca": list(TIPOS_PLACA),
     }
     return render(request, "admin/reportes.html", contexto)
@@ -90,8 +96,8 @@ def reportes_filtrado(request):
 @metodos("GET")
 def reporte_general(request):
     """Equivale a ReporteController.reporteGeneral (informe imprimible)."""
-    vehiculos = list(Vehiculo.objects.all())
-    sensores = list(Sensor.objects.all())
+    vehiculos = list(Vehiculo.objects.select_related("cliente"))
+    sensores = _sensores_con_relaciones()
     conteo = {"optimo": 0, "advertencia": 0, "falla": 0}
     for s in sensores:
         conteo[STRATEGY_FILTRO.clasificar(s.nivel)] += 1
@@ -122,7 +128,7 @@ def reporte_cliente(request, cliente_id):
     cliente = get_object_or_404(Cliente, pk=cliente_id)
     contexto = {
         "cliente": cliente,
-        "vehiculos": list(Vehiculo.objects.filter(cliente_id=cliente_id)),
+        "vehiculos": list(Vehiculo.objects.filter(cliente_id=cliente_id).prefetch_related("sensores")),
         "fechaGeneracion": ahora(),
         "adminNombre": "Administrador",
         "reporteId": f"RPT-{int(time.time() * 1000)}",

@@ -1,7 +1,9 @@
+from django.db import connection
 from django.test import Client, TestCase
+from django.test.utils import CaptureQueriesContext
 
 from core.models import Cliente, Vehiculo
-from core.tests.fabricas import crear_usuario, login_admin
+from core.tests.fabricas import crear_cliente, crear_sensor, crear_usuario, crear_vehiculo, login_admin
 from reportes.tests.test_filtros import datos_reportes
 
 
@@ -72,3 +74,29 @@ class VistasReportesTests(TestCase):
 
     def test_requiere_admin(self):
         self.assertRedirects(Client().get("/admin/reportes"), "/admin/login", fetch_redirect_response=False)
+
+    def test_consultas_optimizadas_sin_n_mas_1_y_endpoint_salud(self):
+        # /salud responde 200 JSON sin requerir sesión
+        r_salud = Client().get("/salud")
+        self.assertEqual((r_salud.status_code, r_salud.json()["ok"]), (200, True))
+
+        # Medimos las consultas SQL actuales en /admin y /admin/reportes
+        with CaptureQueriesContext(connection) as q_panel_base:
+            self.assertEqual(self.client.get("/admin").status_code, 200)
+        with CaptureQueriesContext(connection) as q_rep_base:
+            self.assertEqual(self.client.get("/admin/reportes").status_code, 200)
+
+        # Agregamos más clientes, vehículos y sensores: sin N+1, el número de consultas SQL no aumenta
+        for i in range(4):
+            c = crear_cliente(correo=f"extra{i}@test.com", estado="bloqueado" if i % 2 else "activo")
+            v = crear_vehiculo(c, placa=f"EXT10{i}")
+            crear_sensor(v, nivel=20, tipo="MAF")
+            crear_sensor(v, nivel=85, tipo="ECT")
+
+        with CaptureQueriesContext(connection) as q_panel_mas:
+            self.assertEqual(self.client.get("/admin").status_code, 200)
+        with CaptureQueriesContext(connection) as q_rep_mas:
+            self.assertEqual(self.client.get("/admin/reportes").status_code, 200)
+
+        self.assertEqual(len(q_panel_mas), len(q_panel_base))
+        self.assertEqual(len(q_rep_mas), len(q_rep_base))

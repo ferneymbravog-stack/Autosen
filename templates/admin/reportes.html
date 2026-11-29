@@ -156,7 +156,7 @@ tbody tr:hover{background:#15151a}
           <td>{{ c.nombre_cliente|java }} {{ c.apellido_cliente|java }}</td>
           <td>{{ c.correo|default_if_none:"" }}</td>
           <td><span class="badge {{ c.estado|default_if_none:"" }}">{{ c.estado|default_if_none:"" }}</span></td>
-          <td>{{ c.vehiculos.count }}</td>
+          <td>{{ c.vehiculos.all|length }}</td>
           <td>
             <a class="btn chico" href="{% url 'admin_reportes_cliente_pdf' c.id_cliente %}">PDF</a>
             <a class="btn chico" href="{% url 'admin_reporte_cliente_vista' c.id_cliente %}" target="_blank" rel="noopener">Ficha</a>
@@ -217,7 +217,7 @@ tbody tr:hover{background:#15151a}
         {% for c in clientesBloqueados %}<tr>
           <td>{{ c.nombre_cliente|java }} {{ c.apellido_cliente|java }}</td>
           <td>{{ c.correo|default_if_none:"" }}</td>
-          <td>{{ c.vehiculos.count }}</td>
+          <td>{{ c.vehiculos.all|length }}</td>
         </tr>{% endfor %}
       </tbody>
     </table>

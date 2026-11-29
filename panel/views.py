@@ -60,21 +60,24 @@ def logout(request):
 # ---------------------------------------------------------------------------
 # Dashboard
 # ---------------------------------------------------------------------------
-def cargar_totales(contexto: dict) -> None:
-    """Equivale a AdminController.cargarTotales."""
-    sensores = list(Sensor.objects.all())
+def cargar_totales(contexto: dict, sensores: list | None = None) -> None:
+    """Equivale a AdminController.cargarTotales. Reutiliza las listas ya cargadas en contexto para ahorrar consultas."""
+    if sensores is None:
+        sensores = contexto.get("sensores") if "sensores" in contexto else list(
+            Sensor.objects.select_related("vehiculo__cliente")
+        )
     umbrales = UmbralesReporte.INSTANCIA
     total_fallas = sum(1 for s in sensores if s.nivel is not None and umbrales.es_falla(s.nivel))
     total_advertencias = sum(1 for s in sensores if s.nivel is not None and umbrales.es_advertencia(s.nivel))
-    usuarios = list(Usuario.objects.all())
+    usuarios = contexto["usuarios"] if "usuarios" in contexto else list(Usuario.objects.all())
     superadmins_count = sum(1 for u in usuarios if u.rol and "SUPER" in u.rol.upper())
     soporte_count = sum(1 for u in usuarios if u.rol and "SOPORTE" in u.rol.upper())
     admins_count = len(usuarios) - superadmins_count - soporte_count
     sensores_atencion = [s for s in sensores if s.nivel is not None and s.nivel >= 40]
     sensores_atencion.sort(key=lambda s: s.nivel or 0, reverse=True)
     contexto.update({
-        "totalClientes": Cliente.objects.count(),
-        "totalVehiculos": Vehiculo.objects.count(),
+        "totalClientes": len(contexto["clientes"]) if "clientes" in contexto else Cliente.objects.count(),
+        "totalVehiculos": len(contexto["vehiculos"]) if "vehiculos" in contexto else Vehiculo.objects.count(),
         "totalSensores": len(sensores),
         "totalUsuarios": len(usuarios),
         "superadminsCount": superadmins_count,
@@ -86,22 +89,24 @@ def cargar_totales(contexto: dict) -> None:
         "sensoresAtencion": sensores_atencion,
         "totalAuditorias": RegistroAuditoria.objects.count(),
         "totalNotificaciones": NotificacionEnviada.objects.count(),
-        "ultimasAuditorias": list(RegistroAuditoria.objects.all()[:6]),
-        "ultimasNotificaciones": list(NotificacionEnviada.objects.all()[:6]),
+        "ultimasAuditorias": list(RegistroAuditoria.objects.select_related("usuario")[:6]),
+        "ultimasNotificaciones": list(NotificacionEnviada.objects.select_related("alerta")[:6]),
     })
 
 
 @admin_requerido
 @metodos("GET")
 def index(request):
-    """Equivale a AdminController.index."""
+    """Equivale a AdminController.index. select_related/prefetch_related evitan las consultas N+1 de la plantilla
+    (c.vehiculos.count, v.cliente, v.sensores.count y s.vehiculo)."""
+    sensores = list(Sensor.objects.select_related("vehiculo__cliente"))
     contexto = {
-        "clientes": list(Cliente.objects.all()),
-        "vehiculos": list(Vehiculo.objects.all()),
-        "sensores": list(Sensor.objects.all()),
+        "clientes": list(Cliente.objects.prefetch_related("vehiculos")),
+        "vehiculos": list(Vehiculo.objects.select_related("cliente").prefetch_related("sensores")),
+        "sensores": sensores,
         "usuarios": list(Usuario.objects.all()),
     }
-    cargar_totales(contexto)
+    cargar_totales(contexto, sensores)
     return render(request, "admin/dashboard.html", contexto)
 
 
@@ -586,7 +591,7 @@ def notificaciones_lista(request):
     """Muestra el historial de notificaciones multicanal con filtros por canal y estado."""
     canal_filtro = request.GET.get("canal", "").strip().upper()
     estado_filtro = request.GET.get("estado", "").strip().upper()
-    notificaciones = NotificacionEnviada.objects.all()
+    notificaciones = NotificacionEnviada.objects.select_related("alerta")
     if canal_filtro:
         notificaciones = notificaciones.filter(canal=canal_filtro)
     if estado_filtro:
