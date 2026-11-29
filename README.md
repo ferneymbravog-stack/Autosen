@@ -302,3 +302,23 @@ Un PBI o Pull Request solo se mueve a **`Done`** si cumple rigurosamente con est
 | `api/` | API JSON de la app Android | `ApiController`, `Obd2Controller` |
 | `templates/` | plantillas HTML | plantillas Thymeleaf |
 | `static/` | CSS y JS del botón de tema | `static/` |
+
+---
+
+## Seguridad de la API en producción (`Token`)
+
+- `/api/auth/login` devuelve una clave `"token"` firmada criptográficamente con `SECRET_KEY` (`core/api_token.py`).
+- La app envía el token en cada petición mediante `Authorization: Bearer <token>` (o `X-API-Token: <token>`).
+- Si llega un token, el servidor valida su firma, expiración (`API_TOKEN_DURACION_SEG`) y comprueba que el correo o el vehículo consultado pertenezca al dueño del token (`403` si intenta acceder a otro cliente/vehículo).
+- En desarrollo (`API_TOKEN_OBLIGATORIO=False`) se aceptan peticiones sin token para mantener compatibilidad con la app Android existente; en producción (`API_TOKEN_OBLIGATORIO=True`, activado por defecto en `render.yaml`) toda ruta protegida exige el token (`401`).
+
+---
+
+## Despliegue en la nube (Render / Docker / Railway / Fly.io)
+
+El proyecto incluye todos los artefactos para desplegar en la nube con **Gunicorn + WhiteNoise + PostgreSQL**:
+
+- [`Dockerfile`](Dockerfile) y [`scripts/docker-entrypoint.sh`](scripts/docker-entrypoint.sh): construye la imagen con `collectstatic`, ejecuta `python manage.py migrate --noinput` al arrancar y levanta `gunicorn autosen.wsgi:application`.
+- [`render.yaml`](render.yaml): Blueprint oficial de **Render** (base PostgreSQL `autosen-db` + servicio web Docker con `API_TOKEN_OBLIGATORIO=True`, `DEBUG=False` y health check en `/salud`).
+- [`docker-compose.yml`](docker-compose.yml): entorno completo de producción local (`docker compose up --build` en `http://localhost:8080`).
+- Endpoint de salud `GET /salud`: verifica que Django y PostgreSQL respondan (`200 OK` con `{"ok": true, "servicio": "autosen", "base_de_datos": "ok"}`).

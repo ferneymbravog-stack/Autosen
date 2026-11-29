@@ -1,4 +1,6 @@
 """Vistas de la web del cliente (equivalen a AuthController, DashboardController y VehiculoController)."""
+from django.db import DatabaseError, connection
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
 from core.auth import (cerrar_sesion_cliente, cifrar_contrasena, cliente_requerido, iniciar_sesion_cliente,
@@ -11,6 +13,17 @@ from core.sensores_defecto import crear_sensores_por_defecto
 from core.validaciones import validar_largos, validar_persona, validar_vehiculo
 
 PLACA_DUPLICADA = "Ya existe un vehículo registrado con esa placa."
+
+
+@metodos("GET")
+def salud(request):
+    """Health check para la nube (Render/Docker): 200 si Django y PostgreSQL responden, 503 si la base no."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        return JsonResponse({"ok": True, "servicio": "autosen", "base_de_datos": "ok"})
+    except DatabaseError:
+        return JsonResponse({"ok": False, "servicio": "autosen", "base_de_datos": "sin conexión"}, status=503)
 
 
 @metodos("GET")

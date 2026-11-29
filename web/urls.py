@@ -10,6 +10,7 @@ urlpatterns = [
     path("logout", views.logout, name="logout"),
     path("register", views.register, name="register"),
     path("error", errores.pagina_error, name="error"),
+    path("salud", views.salud, name="salud"),
     path("dashboard", views.dashboard, name="dashboard"),
     path("vehiculos", views.mis_vehiculos, name="vehiculos"),
     path("sensores", views.sensores, name="sensores"),

@@ -9,6 +9,7 @@ import os
 import sys
 import warnings
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from dotenv import load_dotenv
 
@@ -18,14 +19,29 @@ load_dotenv(BASE_DIR / ".env")
 
 EN_PRUEBAS = "test" in sys.argv
 
+
+def _env_bool(nombre: str, defecto: str = "False") -> bool:
+    return os.environ.get(nombre, defecto).strip().lower() in ("true", "1", "si", "sí", "yes")
+
+
+def _env_lista(nombre: str) -> list[str]:
+    return [valor.strip() for valor in os.environ.get(nombre, "").split(",") if valor.strip()]
+
+
 SECRET_KEY = os.environ["SECRET_KEY"]
 
 DEBUG = os.environ.get("DEBUG", "False") == "True"
 
 # 10.0.2.2 es la IP con la que el emulador de Android ve el PC (la app usa http://10.0.2.2:8080/).
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "10.0.2.2"] + [
-    host.strip() for host in os.environ.get("ALLOWED_HOSTS_EXTRA", "").split(",") if host.strip()
-]
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "10.0.2.2"] + _env_lista("ALLOWED_HOSTS_EXTRA")
+# Render publica el dominio asignado en esta variable; se agrega solo si existe.
+if os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
+    ALLOWED_HOSTS.append(os.environ["RENDER_EXTERNAL_HOSTNAME"].strip())
+
+# Orígenes HTTPS de confianza para los formularios con CSRF (p. ej. https://autosen.onrender.com).
+CSRF_TRUSTED_ORIGINS = _env_lista("CSRF_TRUSTED_ORIGINS")
+if os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
+    CSRF_TRUSTED_ORIGINS.append(f"https://{os.environ['RENDER_EXTERNAL_HOSTNAME'].strip()}")
 
 INSTALLED_APPS = [
     "django.contrib.sessions",
@@ -75,6 +91,22 @@ DATABASES = {
         "PORT": os.environ.get("DB_PORT", "5432"),
     }
 }
+
+# En la nube (Render, Railway, Heroku...) la base llega como una sola URL:
+# DATABASE_URL=postgresql://usuario:clave@host:5432/base  -> tiene prioridad sobre DB_*.
+if os.environ.get("DATABASE_URL", "").strip():
+    _url = urlparse(os.environ["DATABASE_URL"].strip())
+    DATABASES["default"].update({
+        "NAME": unquote(_url.path.lstrip("/")),
+        "USER": unquote(_url.username or ""),
+        "PASSWORD": unquote(_url.password or ""),
+        "HOST": _url.hostname or "",
+        "PORT": str(_url.port or 5432),
+    })
+DATABASES["default"]["CONN_MAX_AGE"] = int(os.environ.get("DB_CONN_MAX_AGE", "0") or "0")
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
+if _env_bool("DB_SSL_REQUIRE"):
+    DATABASES["default"]["OPTIONS"] = {"sslmode": "require"}
 
 # Hora local sin zona horaria, igual que LocalDateTime en Java.
 LANGUAGE_CODE = "es"
@@ -133,6 +165,21 @@ WHATSAPP_API_VERSION = "" if EN_PRUEBAS else os.environ.get("WHATSAPP_API_VERSIO
 
 # Despacho asíncrono tras commit (False en pruebas para ejecución determinista).
 NOTIFICACIONES_ASINCRONAS = False if EN_PRUEBAS else os.environ.get("NOTIFICACIONES_ASINCRONAS", "True") == "True"
+
+# Token de la API móvil (core/api_token.py). En producción: API_TOKEN_OBLIGATORIO=True.
+API_TOKEN_OBLIGATORIO = False if EN_PRUEBAS else _env_bool("API_TOKEN_OBLIGATORIO")
+API_TOKEN_DURACION_SEG = int(os.environ.get("API_TOKEN_DURACION_SEG", str(60 * 60 * 24 * 30)) or "2592000")
+
+# Seguridad de producción: se activa sola con DEBUG=False (detrás del proxy HTTPS de la nube).
+if not DEBUG and not EN_PRUEBAS:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = _env_bool("COOKIES_SEGURAS", "True")
+    CSRF_COOKIE_SECURE = _env_bool("COOKIES_SEGURAS", "True")
+    SECURE_SSL_REDIRECT = _env_bool("SECURE_SSL_REDIRECT")
+    SECURE_HSTS_SECONDS = int(os.environ.get("SECURE_HSTS_SECONDS", "0") or "0")
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    SECURE_REFERRER_POLICY = "same-origin"
+    X_FRAME_OPTIONS = "DENY"
 
 LOGGING = {
     "version": 1,

@@ -17,7 +17,7 @@ from core.models import Cliente, Usuario
 CLAVE_CLIENTE = "cliente_id"
 CLAVE_ADMIN = "admin_id"
 
-RUTAS_PUBLICAS = {"/", "/nosotros", "/login", "/register", "/error", "/admin/login"}
+RUTAS_PUBLICAS = {"/", "/nosotros", "/login", "/register", "/error", "/admin/login", "/salud"}
 
 
 def verificar_contrasena(plano: str, hash_guardado: str | None) -> bool:

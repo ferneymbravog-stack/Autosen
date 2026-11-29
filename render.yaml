@@ -1,0 +1,50 @@
+# Blueprint de Render (https://render.com): crea la base PostgreSQL y el servicio web con Docker.
+# Uso: en Render -> New -> Blueprint -> conectar este repositorio de GitHub.
+databases:
+  - name: autosen-db
+    plan: free
+    databaseName: vehiculos
+    user: autosen
+
+services:
+  - type: web
+    name: autosen
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /salud
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: autosen-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DEBUG
+        value: "False"
+      - key: API_TOKEN_OBLIGATORIO
+        value: "True"
+      - key: SECURE_SSL_REDIRECT
+        value: "True"
+      - key: NOTIFICACIONES_ASINCRONAS
+        value: "True"
+      # Credenciales de notificaciones: completarlas en el panel de Render (no se suben a git).
+      - key: SITE_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_API_VERSION
+        sync: false
