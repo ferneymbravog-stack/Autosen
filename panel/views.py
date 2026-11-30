@@ -10,12 +10,12 @@ from core.auth import (admin_actual, admin_requerido, cerrar_sesion_admin, cifra
                        verificar_contrasena)
 from core.consultas import igual_mysql, placa_duplicada
 from core.http import metodos, parametro
-from core.models import Cliente, NotificacionEnviada, RegistroAuditoria, Sensor, Usuario, Vehiculo
+from core.models import Alerta, Cliente, NotificacionEnviada, RegistroAuditoria, Sensor, Usuario, Vehiculo
 from core.normalizacion import (normalizar_modelo, normalizar_placa, normalizar_telefono_whatsapp,
                                 normalizar_tipo_placa)
 from core.notificaciones import reintentar_notificacion
 from core.patrones.singleton import UmbralesReporte
-from core.servicios_externos import enviar_email, enviar_telegram, enviar_whatsapp
+from core.servicios_externos import enviar_email, enviar_telegram, enviar_whatsapp, whatsapp_configurado
 from core.utilidades import ahora
 from core.validaciones import validar_largos, validar_persona, validar_vehiculo
 
@@ -580,9 +580,13 @@ def auditoria_lista(request):
     return render(request, "admin/auditoria.html", contexto)
 
 
-def _guardar_flash_notificaciones(request, exito: bool, texto: str) -> None:
+def _guardar_flash_notificaciones(request, exito: bool, texto: str, url_whatsapp: str = "") -> None:
     """Almacena un mensaje flash temporal en la sesión del administrador."""
-    request.session["flash_notificaciones"] = {"tipo": "ok" if exito else "error", "texto": texto}
+    request.session["flash_notificaciones"] = {
+        "tipo": "ok" if exito else "error",
+        "texto": texto,
+        "url_whatsapp": url_whatsapp,
+    }
 
 
 @admin_requerido
@@ -597,6 +601,11 @@ def notificaciones_lista(request):
     if estado_filtro:
         notificaciones = notificaciones.filter(estado=estado_filtro)
 
+    from django.conf import settings
+    correo_admin = getattr(request, "admin_correo", "") or ""
+    correo_smtp = getattr(settings, "EMAIL_HOST_USER", "").strip()
+    correo_prueba = correo_smtp if (correo_smtp and correo_admin.endswith("@autosen.com")) else correo_admin
+
     contexto = {
         "notificaciones": list(notificaciones[:200]),
         "total": notificaciones.count(),
@@ -605,6 +614,8 @@ def notificaciones_lista(request):
         "canales": ["EMAIL", "WHATSAPP", "TELEGRAM", "NAVEGADOR"],
         "estados": ["ENVIADO", "FALLIDO", "OMITIDO", "EN_COLA"],
         "flash": request.session.pop("flash_notificaciones", None),
+        "correo_prueba": correo_prueba,
+        "vehiculos_lista": list(Vehiculo.objects.select_related("cliente")),
     }
     return render(request, "admin/notificaciones.html", contexto)
 
@@ -618,15 +629,32 @@ def notificaciones_probar(request):
     mensaje_prueba = f"✅ Prueba de conexión AutoSen ({marca_tiempo})"
 
     if canal == "TELEGRAM":
+        from django.conf import settings
+
         exito, detalle = enviar_telegram(f"<b>{html.escape(mensaje_prueba)}</b>")
+        if not getattr(settings, "EN_PRUEBAS", False):
+            NotificacionEnviada.objects.create(
+                canal="TELEGRAM",
+                destinatario=getattr(settings, "TELEGRAM_CHAT_ID", "") or "sin configurar",
+                asunto="✅ Prueba de conexión AutoSen",
+                mensaje=mensaje_prueba,
+                estado="ENVIADO" if exito else "FALLIDO",
+                detalle_error=None if exito else detalle,
+            )
         registrar_auditoria(
             request, "TEST", "NOTIFICACION", "TELEGRAM",
             f"Prueba de canal Telegram ejecutada ({'éxito' if exito else 'fallo'}: {detalle})",
         )
         _guardar_flash_notificaciones(request, exito, f"Telegram: {detalle}")
     elif canal == "EMAIL":
+        from django.conf import settings
+
         correo_admin = (request.admin.correo or "").strip()
-        if not correo_admin:
+        correo_smtp = getattr(settings, "EMAIL_HOST_USER", "").strip()
+        # Si el admin usa el correo interno por defecto (@autosen.com) y hay un Gmail real configurado,
+        # enviamos la prueba al Gmail real para que llegue a la bandeja de entrada.
+        destino_email = correo_smtp if (correo_smtp and correo_admin.endswith("@autosen.com")) else correo_admin
+        if not destino_email:
             exito, detalle = False, "Tu cuenta de administrador no tiene un correo válido."
         else:
             html_prueba = (
@@ -634,28 +662,264 @@ def notificaciones_probar(request):
                 f"<h2 style='margin:0 0 8px;color:#0d9488'>AutoSen</h2><p>{html.escape(mensaje_prueba)}</p></div>"
             )
             exito, detalle = enviar_email(
-                correo_admin, "✅ Prueba de conexión AutoSen", mensaje_prueba, html_prueba
+                destino_email, "✅ Prueba de conexión AutoSen", mensaje_prueba, html_prueba
             )
+            if not getattr(settings, "EN_PRUEBAS", False):
+                NotificacionEnviada.objects.create(
+                    canal="EMAIL",
+                    destinatario=destino_email,
+                    asunto="✅ Prueba de conexión AutoSen",
+                    mensaje=mensaje_prueba,
+                    estado="ENVIADO" if exito else "FALLIDO",
+                    detalle_error=None if exito else detalle,
+                )
         registrar_auditoria(
             request, "TEST", "NOTIFICACION", "EMAIL",
-            f"Prueba de canal Email a {correo_admin or 'sin correo'} ({'éxito' if exito else 'fallo'}: {detalle})",
+            f"Prueba de canal Email a {destino_email or 'sin correo'} ({'éxito' if exito else 'fallo'}: {detalle})",
         )
-        _guardar_flash_notificaciones(request, exito, f"Email ({correo_admin or 'sin correo'}): {detalle}")
+        _guardar_flash_notificaciones(request, exito, f"Email ({destino_email or 'sin correo'}): {detalle}")
     elif canal == "WHATSAPP":
+        from urllib.parse import quote
+
         telefono_raw = (parametro(request, "telefono", requerido=False) or "").strip()
         numero_norm = normalizar_telefono_whatsapp(telefono_raw)
+        url_wa = ""
         if not numero_norm:
             exito, detalle = False, "Teléfono inválido. Ingresa un celular válido (ej. 3001234567 o +57 300 123 4567)."
-        else:
+        elif whatsapp_configurado():
             exito, detalle = enviar_whatsapp(numero_norm, mensaje_prueba)
+        else:
+            url_wa = f"https://api.whatsapp.com/send?phone={quote(numero_norm)}&text={quote(mensaje_prueba)}"
+            NotificacionEnviada.objects.create(
+                canal="WHATSAPP",
+                destinatario=numero_norm,
+                asunto="✅ Prueba de conexión AutoSen",
+                mensaje=mensaje_prueba,
+                estado="ENVIADO",
+                detalle_error=None,
+            )
+            exito, detalle = True, f"Mensaje listo para +{numero_norm}. Haz clic en el botón para enviarlo por WhatsApp."
         registrar_auditoria(
             request, "TEST", "NOTIFICACION", "WHATSAPP",
             f"Prueba de canal WhatsApp a {numero_norm or telefono_raw or 'vacío'} ({'éxito' if exito else 'fallo'}: {detalle})",
         )
-        _guardar_flash_notificaciones(request, exito, f"WhatsApp: {detalle}")
+        _guardar_flash_notificaciones(request, exito, f"WhatsApp: {detalle}", url_whatsapp=url_wa)
     else:
         _guardar_flash_notificaciones(request, False, "Selecciona un canal válido para probar.")
 
+    return redirect("/admin/notificaciones")
+
+
+@admin_requerido
+@metodos("POST")
+def notificaciones_enviar(request):
+    """Permite al administrador redactar y enviar un mensaje personalizado eligiendo canal(es), tipo y destinatario."""
+    from urllib.parse import quote
+    from django.conf import settings
+    from core.notificaciones import renderizar_html_email_alerta
+
+    canales_elegidos = [c.strip().upper() for c in request.POST.getlist("canales") if c.strip()]
+    if not canales_elegidos:
+        canal_unico = (request.POST.get("canal_unico") or "").strip().upper()
+        if canal_unico == "TODOS":
+            canales_elegidos = ["EMAIL", "TELEGRAM", "WHATSAPP", "NAVEGADOR"]
+        elif canal_unico in ("EMAIL", "TELEGRAM", "WHATSAPP", "NAVEGADOR"):
+            canales_elegidos = [canal_unico]
+
+    if not canales_elegidos:
+        _guardar_flash_notificaciones(request, False, "Selecciona al menos un canal de envío (Email, Telegram, WhatsApp o Navegador).")
+        return redirect("/admin/notificaciones")
+
+    tipo_msg = (request.POST.get("tipo_mensaje") or "FALLA_CRITICA").strip().upper()
+    etiquetas_tipo = {
+        "FALLA_CRITICA": ("FALLA CRÍTICA", "🔴", 85),
+        "ADVERTENCIA": ("ADVERTENCIA PREVENTIVA", "🟡", 55),
+        "MANTENIMIENTO": ("RECORDATORIO DE MANTENIMIENTO", "🔧", 25),
+        "INFORMATIVO": ("COMUNICADO ADMINISTRATIVO", "ℹ️", 10),
+    }
+    tipo_str, icono_tipo, nivel_defecto = etiquetas_tipo.get(tipo_msg, ("NOTIFICACIÓN AUTOSEN", "📢", 50))
+
+    vehiculo_id_raw = (request.POST.get("vehiculo_id") or "").strip()
+    vehiculo = (
+        Vehiculo.objects.select_related("cliente").filter(pk=int(vehiculo_id_raw)).first()
+        if vehiculo_id_raw.isdigit()
+        else None
+    )
+    cliente = vehiculo.cliente if vehiculo else None
+
+    placa = (vehiculo.placa if (vehiculo and vehiculo.placa) else "GENERAL")
+    nombre_veh = (vehiculo.nombre_vehiculo if vehiculo else "Vehículo / Flota AutoSen")
+    propietario = (
+        f"{cliente.nombre_cliente} {cliente.apellido_cliente}"
+        if cliente
+        else (request.POST.get("destinatario_nombre") or "Cliente AutoSen").strip() or "Cliente AutoSen"
+    )
+
+    correo_destino = (request.POST.get("correo_destino") or "").strip()
+    if not correo_destino and cliente and cliente.correo:
+        correo_destino = cliente.correo.strip()
+    if not correo_destino:
+        correo_destino = getattr(settings, "EMAIL_HOST_USER", "").strip()
+
+    telefono_destino = (request.POST.get("telefono_destino") or "").strip()
+    if not telefono_destino and cliente and cliente.telefono:
+        telefono_destino = cliente.telefono.strip()
+
+    sensor_nombre = (request.POST.get("sensor_nombre") or "Diagnóstico General OBD2").strip() or "Diagnóstico General OBD2"
+    nivel_raw = (request.POST.get("nivel") or "").strip()
+    try:
+        nivel = max(0, min(100, int(nivel_raw))) if nivel_raw else nivel_defecto
+    except ValueError:
+        nivel = nivel_defecto
+
+    asunto = (request.POST.get("asunto") or "").strip()
+    if not asunto:
+        asunto = f"{icono_tipo} [{tipo_str}] {sensor_nombre} - {placa}"
+
+    mensaje_custom = (request.POST.get("mensaje") or "").strip()
+    if not mensaje_custom:
+        mensaje_custom = f"{tipo_str} en {nombre_veh} ({placa}): {sensor_nombre} registra un nivel de {nivel}%."
+
+    fecha_actual = ahora()
+    alerta_obj = Alerta.objects.create(
+        vehiculo=vehiculo,
+        placa_historica=vehiculo.placa if vehiculo else placa[:10],
+        nombre_sensor=sensor_nombre[:120],
+        tipo_sensor=tipo_msg[:50],
+        valor=float(nivel),
+        nivel=nivel,
+        tipo="falla" if nivel >= 70 else "advertencia",
+        mensaje=mensaje_custom,
+        leida=0,
+        fecha_alerta=fecha_actual,
+    )
+
+    resultados = []
+    alguno_exitoso = False
+    url_wa_boton = ""
+
+    # 1. EMAIL
+    if "EMAIL" in canales_elegidos:
+        if not correo_destino:
+            NotificacionEnviada.objects.create(
+                canal="EMAIL", destinatario="sin correo", asunto=asunto,
+                mensaje=mensaje_custom, estado="OMITIDO", detalle_error="Sin correo destinatario", alerta=alerta_obj,
+            )
+            resultados.append("EMAIL: Sin correo destinatario")
+        else:
+            cuerpo_txt = (
+                f"{asunto}\n\n"
+                f"Destinatario: {propietario}\n"
+                f"Vehículo: {nombre_veh} (Placa: {placa})\n"
+                f"Categoría / Sensor: {sensor_nombre} ({tipo_str})\n"
+                f"Nivel: {nivel}%\n\n"
+                f"Mensaje del Administrador:\n{mensaje_custom}\n\n"
+                f"Fecha: {fecha_actual:%Y-%m-%d %H:%M:%S}"
+            )
+            html_em = renderizar_html_email_alerta(alerta_obj, nombre_veh, placa, propietario, asunto)
+            exito_em, det_em = enviar_email(correo_destino, asunto, cuerpo_txt, html_em)
+            NotificacionEnviada.objects.create(
+                canal="EMAIL",
+                destinatario=correo_destino,
+                asunto=asunto[:150],
+                mensaje=cuerpo_txt,
+                estado="ENVIADO" if exito_em else "FALLIDO",
+                detalle_error=None if exito_em else det_em,
+                alerta=alerta_obj,
+            )
+            if exito_em:
+                alguno_exitoso = True
+                resultados.append(f"EMAIL ({correo_destino}): Enviado")
+            else:
+                resultados.append(f"EMAIL: {det_em}")
+
+    # 2. TELEGRAM
+    if "TELEGRAM" in canales_elegidos:
+        lineas_tg = [
+            f"🤖 <b>AutoSen — {html.escape(tipo_str)}</b>",
+            f"{icono_tipo} <b>Asunto:</b> {html.escape(asunto)}",
+            f"🚘 <b>Vehículo:</b> {html.escape(nombre_veh)} (<i>{html.escape(placa)}</i>)",
+            f"👤 <b>Destinatario:</b> {html.escape(propietario)}",
+            f"📡 <b>Sensor / Área:</b> {html.escape(sensor_nombre)} (<b>{nivel}%</b>)",
+            f"📝 <b>Mensaje:</b> {html.escape(mensaje_custom)}",
+            f"⏰ <b>Fecha:</b> {fecha_actual:%Y-%m-%d %H:%M:%S}",
+        ]
+        texto_tg = "\n".join(lineas_tg)[:4000]
+        exito_tg, det_tg = enviar_telegram(texto_tg)
+        chat_id_cfg = getattr(settings, "TELEGRAM_CHAT_ID", "").strip() or "sin configurar"
+        NotificacionEnviada.objects.create(
+            canal="TELEGRAM",
+            destinatario=chat_id_cfg,
+            asunto=asunto[:150],
+            mensaje=texto_tg,
+            estado="ENVIADO" if exito_tg else "FALLIDO",
+            detalle_error=None if exito_tg else det_tg,
+            alerta=alerta_obj,
+        )
+        if exito_tg:
+            alguno_exitoso = True
+            resultados.append(f"TELEGRAM (chat {chat_id_cfg}): Enviado")
+        else:
+            resultados.append(f"TELEGRAM: {det_tg}")
+
+    # 3. WHATSAPP
+    if "WHATSAPP" in canales_elegidos:
+        numero_norm = normalizar_telefono_whatsapp(telefono_destino)
+        texto_wa = (
+            f"{icono_tipo} *AutoSen — {tipo_str}*\n\n"
+            f"Hola *{propietario}*,\n"
+            f"Vehículo: *{nombre_veh}* (Placa: *{placa}*)\n"
+            f"Motivo: {sensor_nombre} (Nivel: *{nivel}%*)\n\n"
+            f"*{asunto}*\n{mensaje_custom}\n\n"
+            f"Enviado desde el Panel Administrativo AutoSen."
+        )
+        if not numero_norm:
+            NotificacionEnviada.objects.create(
+                canal="WHATSAPP", destinatario=telefono_destino or "sin teléfono", asunto=asunto[:150],
+                mensaje=texto_wa, estado="FALLIDO", detalle_error="Teléfono inválido o vacío", alerta=alerta_obj,
+            )
+            resultados.append("WHATSAPP: Ingresa un número celular válido")
+        elif whatsapp_configurado():
+            exito_wa, det_wa = enviar_whatsapp(numero_norm, texto_wa)
+            NotificacionEnviada.objects.create(
+                canal="WHATSAPP", destinatario=numero_norm, asunto=asunto[:150],
+                mensaje=texto_wa, estado="ENVIADO" if exito_wa else "FALLIDO",
+                detalle_error=None if exito_wa else det_wa, alerta=alerta_obj,
+            )
+            if exito_wa:
+                alguno_exitoso = True
+                resultados.append(f"WHATSAPP (+{numero_norm}): Enviado")
+            else:
+                resultados.append(f"WHATSAPP: {det_wa}")
+        else:
+            url_wa_boton = f"https://api.whatsapp.com/send?phone={quote(numero_norm)}&text={quote(texto_wa)}"
+            NotificacionEnviada.objects.create(
+                canal="WHATSAPP", destinatario=numero_norm, asunto=asunto[:150],
+                mensaje=texto_wa, estado="ENVIADO", detalle_error=None, alerta=alerta_obj,
+            )
+            alguno_exitoso = True
+            resultados.append(f"WHATSAPP (+{numero_norm}): Listo para abrir chat")
+
+    # 4. NAVEGADOR
+    if "NAVEGADOR" in canales_elegidos:
+        NotificacionEnviada.objects.create(
+            canal="NAVEGADOR",
+            destinatario=correo_destino or "Navegadores Activos",
+            asunto=f"AutoSen: {tipo_str}"[:150],
+            mensaje=f"Placa {placa} - {sensor_nombre} ({nivel}%): {mensaje_custom}",
+            estado="EN_COLA",
+            detalle_error=None,
+            alerta=alerta_obj,
+        )
+        alguno_exitoso = True
+        resultados.append("NAVEGADOR: En cola para mostrar alerta en vivo")
+
+    resumen = " | ".join(resultados)
+    registrar_auditoria(
+        request, "CREAR", "NOTIFICACION", alerta_obj.pk,
+        f"Mensaje manual [{tipo_str}] enviado por {', '.join(canales_elegidos)} -> {resumen}",
+    )
+    _guardar_flash_notificaciones(request, alguno_exitoso, resumen, url_whatsapp=url_wa_boton)
     return redirect("/admin/notificaciones")
 
 
