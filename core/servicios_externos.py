@@ -202,10 +202,53 @@ def enviar_email(destinatario: str, asunto: str, texto: str, html_cuerpo: str) -
         return False, detalle
 
 
+def _descubrir_chat_id_telegram(token: str) -> str:
+    """Si hay token pero falta TELEGRAM_CHAT_ID, consulta getUpdates para detectar el chat automáticamente."""
+    if getattr(settings, "EN_PRUEBAS", False):
+        return ""
+    url = f"https://api.telegram.org/bot{token}/getUpdates"
+    try:
+        with urllib.request.urlopen(url, timeout=TIMEOUT_HTTP) as resp:
+            datos = json.loads(resp.read().decode("utf-8"))
+        resultados = datos.get("result") if isinstance(datos, dict) else None
+        if not isinstance(resultados, list):
+            return ""
+        for item in reversed(resultados):
+            if not isinstance(item, dict):
+                continue
+            for clave in ("message", "edited_message", "channel_post", "my_chat_member"):
+                bloque = item.get(clave)
+                if isinstance(bloque, dict) and isinstance(bloque.get("chat"), dict):
+                    cid = bloque["chat"].get("id")
+                    if cid is not None:
+                        chat_id_str = str(cid)
+                        settings.TELEGRAM_CHAT_ID = chat_id_str
+                        try:
+                            env_path = settings.BASE_DIR / ".env"
+                            if env_path.is_file():
+                                txt = env_path.read_text(encoding="utf-8")
+                                if "TELEGRAM_CHAT_ID=\n" in txt or "TELEGRAM_CHAT_ID=\r\n" in txt:
+                                    txt = txt.replace("TELEGRAM_CHAT_ID=", f"TELEGRAM_CHAT_ID={chat_id_str}", 1)
+                                    env_path.write_text(txt, encoding="utf-8")
+                        except Exception:
+                            pass
+                        return chat_id_str
+    except Exception:
+        return ""
+    return ""
+
+
 def enviar_telegram(texto: str) -> tuple[bool, str]:
     """Envía un mensaje HTML mediante Telegram Bot API y devuelve (éxito, detalle)."""
     token = getattr(settings, "TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = getattr(settings, "TELEGRAM_CHAT_ID", "").strip()
+    if token and not chat_id:
+        chat_id = _descubrir_chat_id_telegram(token)
+        if not chat_id:
+            return (
+                False,
+                "Falta el Chat ID: abre tu bot en Telegram, presiona 'Iniciar' (o envíale 'Hola') y vuelve a pulsar Probar Telegram.",
+            )
     if not token or not chat_id:
         LOG.info("[TELEGRAM] Envío omitido: Telegram no configurado.")
         return False, "Telegram no configurado"
