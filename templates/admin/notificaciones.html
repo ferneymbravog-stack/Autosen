@@ -36,6 +36,23 @@ button{font-family:inherit;cursor:pointer}
 .btn-tg{border-color:rgba(56,189,248,.45);color:#38bdf8;background:rgba(0,136,204,.12)}
 .btn-em{border-color:rgba(96,165,250,.45);color:#60a5fa;background:rgba(59,130,246,.12)}
 .btn-wa{border-color:rgba(37,211,102,.45);color:#25d366;background:rgba(37,211,102,.12)}
+.composer-box{background:linear-gradient(160deg,rgba(29,29,40,.92),rgba(20,20,28,.96));border:1px solid rgba(46,196,182,.35);border-radius:var(--radius);padding:1.5rem 1.6rem;margin-bottom:1.5rem;box-shadow:0 18px 42px -22px rgba(0,0,0,.75)}
+.composer-head{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;margin-bottom:1.1rem}
+.composer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:1rem;margin-bottom:1rem}
+.field-grp{display:flex;flex-direction:column;gap:.38rem}
+.field-grp label{font:700 .7rem var(--font-mono);color:var(--muted);text-transform:uppercase;letter-spacing:.07em}
+.field-grp input,.field-grp select,.field-grp textarea{background:var(--surface2);border:1px solid var(--border2);color:var(--text);padding:.62rem .9rem;border-radius:10px;font-family:var(--font-body);font-size:.86rem;outline:none;transition:border-color .2s}
+.field-grp input:focus,.field-grp select:focus,.field-grp textarea:focus{border-color:var(--teal)}
+.field-grp textarea{min-height:84px;resize:vertical;line-height:1.5}
+.canales-checks{display:flex;flex-wrap:wrap;gap:.65rem;padding:.35rem 0}
+.chk-pill{display:inline-flex;align-items:center;gap:.45rem;padding:.48rem .85rem;border-radius:10px;border:1px solid var(--border2);background:var(--surface2);font-size:.81rem;font-weight:600;cursor:pointer;user-select:none;transition:.2s}
+.chk-pill:hover{border-color:var(--teal);background:rgba(46,196,182,.08)}
+.chk-pill input{accent-color:var(--teal);width:15px;height:15px;cursor:pointer}
+.btn-send-main{display:inline-flex;align-items:center;gap:.5rem;padding:.72rem 1.45rem;border-radius:11px;border:1px solid rgba(46,196,182,.6);background:linear-gradient(135deg,#0d9488,#2563eb);color:#fff;font-size:.88rem;font-weight:700;box-shadow:0 10px 24px -10px rgba(13,148,136,.6);transition:.22s}
+.btn-send-main:hover{transform:translateY(-1px);filter:brightness(1.08)}
+.plantilla-pills{display:flex;gap:.45rem;flex-wrap:wrap}
+.btn-tpl{padding:.34rem .7rem;border-radius:999px;border:1px solid var(--border2);background:rgba(255,255,255,.04);color:var(--muted);font:600 .72rem var(--font-mono);transition:.2s}
+.btn-tpl:hover{color:#fff;border-color:var(--teal);background:rgba(46,196,182,.14)}
 .btn-retry{padding:.36rem .75rem;border-radius:8px;border:1px solid rgba(244,162,97,.5);background:rgba(244,162,97,.12);color:var(--gold);font-size:.74rem;font-weight:600;margin-top:.45rem}
 .btn-retry:hover{background:rgba(244,162,97,.22)}
 .filtros-box{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1.2rem 1.4rem;margin-bottom:1.6rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center;justify-content:space-between}
@@ -84,10 +101,107 @@ tr:last-child td{border:0}tbody tr:hover{background:rgba(255,255,255,.025)}
   {% if flash %}
     <div class="flash {% if flash.tipo == 'ok' %}flash-ok{% else %}flash-error{% endif %}">
       <span>{{ flash.texto }}</span>
+      {% if flash.url_whatsapp %}
+        <a href="{{ flash.url_whatsapp }}" target="_blank" rel="noopener" class="btn-accion btn-wa" style="padding:.4rem .85rem;font-size:.78rem">Abrir y enviar en WhatsApp →</a>
+      {% endif %}
     </div>
   {% endif %}
 
-  <!-- SECCIÓN PROBAR CANALES -->
+  <!-- REDACTOR DE NOTIFICACIÓN MANUAL MULTICANAL PARA EL ADMINISTRADOR -->
+  <section class="composer-box">
+    <div class="composer-head">
+      <div>
+        <div class="probar-title">📨 Enviar Notificación o Alerta Personalizada</div>
+        <p class="probar-sub" style="margin-bottom:0">Elige cómo enviarlo (Telegram, Correo Gmail, WhatsApp o Navegador), el tipo de mensaje, el vehículo/cliente y personaliza el contenido.</p>
+      </div>
+      <div class="plantilla-pills">
+        <span style="font:600 .7rem var(--font-mono);color:var(--muted);align-self:center">Plantillas rápidas:</span>
+        <button type="button" class="btn-tpl" onclick="aplicarPlantilla('FALLA_CRITICA')">🔴 Falla Crítica</button>
+        <button type="button" class="btn-tpl" onclick="aplicarPlantilla('ADVERTENCIA')">🟡 Advertencia</button>
+        <button type="button" class="btn-tpl" onclick="aplicarPlantilla('MANTENIMIENTO')">🔧 Mantenimiento</button>
+        <button type="button" class="btn-tpl" onclick="aplicarPlantilla('INFORMATIVO')">ℹ️ Comunicado</button>
+      </div>
+    </div>
+
+    <form method="post" action="{% url 'admin_notificaciones_enviar' %}" id="formEnviarNotif">
+      {% csrf_token %}
+      <div class="composer-grid">
+        <div class="field-grp">
+          <label>1. Tipo de Notificación</label>
+          <select name="tipo_mensaje" id="selTipoMsg" onchange="aplicarPlantilla(this.value)">
+            <option value="FALLA_CRITICA">🔴 Falla Crítica (Urgente ≥ 70%)</option>
+            <option value="ADVERTENCIA">🟡 Advertencia Preventiva (40% - 69%)</option>
+            <option value="MANTENIMIENTO">🔧 Recordatorio de Mantenimiento / Taller</option>
+            <option value="INFORMATIVO">ℹ️ Comunicado / Mensaje Personalizado</option>
+          </select>
+        </div>
+
+        <div class="field-grp">
+          <label>2. Vehículo / Cliente (Opcional)</label>
+          <select name="vehiculo_id" id="selVehiculo" onchange="cargarDatosVehiculo(this)">
+            <option value="" data-correo="{{ correo_prueba|default:admin_correo }}" data-tel="" data-veh="Flota AutoSen" data-placa="GENERAL">— Destinatario manual / General —</option>
+            {% for v in vehiculos_lista %}
+              <option value="{{ v.id_vehiculo }}"
+                      data-correo="{{ v.cliente.correo|default:'' }}"
+                      data-tel="{{ v.cliente.telefono|default:'' }}"
+                      data-veh="{{ v.nombre_vehiculo }}"
+                      data-placa="{{ v.placa|default:'SIN-PLACA' }}">
+                🚘 {{ v.nombre_vehiculo }} ({{ v.placa }}) — {{ v.cliente.nombre_cliente }} {{ v.cliente.apellido_cliente }}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="field-grp">
+          <label>3. Correo Destinatario (Email)</label>
+          <input type="email" name="correo_destino" id="inpCorreo" value="{{ correo_prueba|default:admin_correo }}" placeholder="ejemplo@gmail.com">
+        </div>
+
+        <div class="field-grp">
+          <label>4. Celular Destinatario (WhatsApp)</label>
+          <input type="text" name="telefono_destino" id="inpTelefono" placeholder="Ej: 3001234567 o +57 300 123 4567">
+        </div>
+      </div>
+
+      <div class="composer-grid">
+        <div class="field-grp">
+          <label>5. Sensor o Sistema</label>
+          <input type="text" name="sensor_nombre" id="inpSensor" value="Sensor ECT (Temperatura Motor)" placeholder="Ej: Sensor O2, Frenos ABS, Aceite...">
+        </div>
+
+        <div class="field-grp">
+          <label>6. Nivel de Desgaste / Alerta (%)</label>
+          <input type="number" name="nivel" id="inpNivel" value="85" min="0" max="100">
+        </div>
+
+        <div class="field-grp" style="grid-column: span 2">
+          <label>7. Asunto del Mensaje</label>
+          <input type="text" name="asunto" id="inpAsunto" value="🔴 [FALLA CRÍTICA] Alerta en Sensor ECT (Temperatura Motor) - Revisión inmediata" required>
+        </div>
+      </div>
+
+      <div class="field-grp" style="margin-bottom:1rem">
+        <label>8. Mensaje Detallado / Diagnóstico a Enviar</label>
+        <textarea name="mensaje" id="inpMensaje" required>Se detectó una falla crítica en el sistema de refrigeración (Sensor ECT al 85%). Se recomienda detener el vehículo de forma segura y programar revisión técnica inmediata en AutoSen.</textarea>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem">
+        <div>
+          <div style="font:700 .7rem var(--font-mono);color:var(--muted);text-transform:uppercase;letter-spacing:.07em;margin-bottom:.35rem">9. ¿Por qué canales deseas enviarlo?</div>
+          <div class="canales-checks">
+            <label class="chk-pill"><input type="checkbox" name="canales" value="TELEGRAM" checked> 🤖 Telegram Bot</label>
+            <label class="chk-pill"><input type="checkbox" name="canales" value="EMAIL" checked> 📧 Correo Gmail</label>
+            <label class="chk-pill"><input type="checkbox" name="canales" value="WHATSAPP"> 💬 WhatsApp</label>
+            <label class="chk-pill"><input type="checkbox" name="canales" value="NAVEGADOR" checked> 🔔 Alerta en Navegador</label>
+          </div>
+        </div>
+
+        <button type="submit" class="btn-send-main">🚀 Enviar Notificación Ahora</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- SECCIÓN PROBAR CANALES RÁPIDO -->
   <section class="probar-box">
     <div class="probar-title">🔌 Probar canales</div>
     <p class="probar-sub">Envía un mensaje de verificación (<code>✅ Prueba de conexión AutoSen</code>) para comprobar las credenciales configuradas en <code>.env</code>.</p>
@@ -101,7 +215,7 @@ tr:last-child td{border:0}tbody tr:hover{background:rgba(255,255,255,.025)}
       <form method="post" action="{% url 'admin_notificaciones_probar' %}">
         {% csrf_token %}
         <input type="hidden" name="canal" value="EMAIL">
-        <button type="submit" class="btn-accion btn-em" title="Se envía a {{ admin_correo }}">📧 Probar Email ({{ admin_correo }})</button>
+        <button type="submit" class="btn-accion btn-em" title="Se envía a {{ correo_prueba|default:admin_correo }}">📧 Probar Email ({{ correo_prueba|default:admin_correo }})</button>
       </form>
 
       <form method="post" action="{% url 'admin_notificaciones_probar' %}" style="display:inline-flex;gap:.5rem;flex-wrap:wrap;align-items:center">
@@ -195,5 +309,47 @@ tr:last-child td{border:0}tbody tr:hover{background:rgba(255,255,255,.025)}
     </table>
   </div>
 </main>
+<script>
+function cargarDatosVehiculo(sel) {
+  var opt = sel.options[sel.selectedIndex];
+  if (!opt) return;
+  var correo = opt.getAttribute('data-correo');
+  var tel = opt.getAttribute('data-tel');
+  if (correo) document.getElementById('inpCorreo').value = correo;
+  if (tel) document.getElementById('inpTelefono').value = tel;
+  aplicarPlantilla(document.getElementById('selTipoMsg').value);
+}
+
+function aplicarPlantilla(tipo) {
+  var selTipo = document.getElementById('selTipoMsg');
+  if (selTipo.value !== tipo) selTipo.value = tipo;
+  var selVeh = document.getElementById('selVehiculo');
+  var opt = selVeh && selVeh.options[selVeh.selectedIndex];
+  var veh = (opt && opt.getAttribute('data-veh')) || 'Vehículo';
+  var placa = (opt && opt.getAttribute('data-placa')) || 'GENERAL';
+  var sensor = document.getElementById('inpSensor').value || 'Sensor OBD2';
+  var inpNivel = document.getElementById('inpNivel');
+  var inpAsunto = document.getElementById('inpAsunto');
+  var inpMensaje = document.getElementById('inpMensaje');
+
+  if (tipo === 'FALLA_CRITICA') {
+    inpNivel.value = 85;
+    inpAsunto.value = '🔴 [FALLA CRÍTICA] Alerta urgente en ' + sensor + ' (' + placa + ')';
+    inpMensaje.value = 'Se detectó una falla crítica en ' + veh + ' (Placa ' + placa + '): ' + sensor + ' alcanzó un nivel crítico de 85%. Se recomienda detener el vehículo y realizar revisión técnica inmediata.';
+  } else if (tipo === 'ADVERTENCIA') {
+    inpNivel.value = 55;
+    inpAsunto.value = '🟡 [ADVERTENCIA] Desgaste preventivo en ' + sensor + ' (' + placa + ')';
+    inpMensaje.value = 'Aviso preventivo para ' + veh + ' (Placa ' + placa + '): el ' + sensor + ' registra un nivel de desgaste del 55%. Te recomendamos agendar una inspección preventiva.';
+  } else if (tipo === 'MANTENIMIENTO') {
+    inpNivel.value = 25;
+    inpAsunto.value = '🔧 [MANTENIMIENTO] Recordatorio de revisión técnica — ' + veh + ' (' + placa + ')';
+    inpMensaje.value = 'Hola, desde AutoSen te recordamos que tu vehículo ' + veh + ' (Placa ' + placa + ') tiene programada una revisión preventiva de sensores OBD2 y calibración general.';
+  } else {
+    inpNivel.value = 10;
+    inpAsunto.value = 'ℹ️ [COMUNICADO AUTOSEN] Información importante para ' + veh + ' (' + placa + ')';
+    inpMensaje.value = 'Reporte informativo del panel administrativo de AutoSen: todos los sistemas monitoreados de ' + veh + ' (' + placa + ') se encuentran bajo seguimiento activo.';
+  }
+}
+</script>
 </body>
 </html>
