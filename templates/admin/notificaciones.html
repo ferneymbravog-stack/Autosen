@@ -154,40 +154,58 @@ tr:last-child td{border:0}tbody tr:hover{background:rgba(255,255,255,.025)}
 
         <div class="field-grp">
           <label>3. Correo Destinatario (Email)</label>
-          <input type="email" name="correo_destino" id="inpCorreo" value="{{ correo_prueba|default:admin_correo }}" placeholder="ejemplo@gmail.com">
+          <input type="email" name="correo_destino" id="inpCorreo" list="listaCorreos" value="{{ correo_prueba|default:admin_correo }}" placeholder="Escribe cualquier correo (ej: cliente@gmail.com)">
+          <datalist id="listaCorreos">
+            {% if correo_prueba %}<option value="{{ correo_prueba }}">{{ correo_prueba }} (Gmail configurado)</option>{% endif %}
+            {% for v in vehiculos_lista %}
+              {% if v.cliente and v.cliente.correo %}
+                <option value="{{ v.cliente.correo }}">{{ v.cliente.nombre_cliente }} {{ v.cliente.apellido_cliente }} ({{ v.placa }})</option>
+              {% endif %}
+            {% endfor %}
+          </datalist>
         </div>
 
         <div class="field-grp">
-          <label>4. Celular Destinatario (WhatsApp)</label>
+          <label>4. Chat ID / @Canal Telegram</label>
+          <input type="text" name="telegram_chat_id" id="inpTelegramChat" list="listaTelegramChats" value="{{ telegram_chat_defecto }}" placeholder="Ej: 123456789 o @canal (el usuario debe iniciar el bot)">
+          <datalist id="listaTelegramChats">
+            {% for ch in telegram_chats %}
+              <option value="{{ ch.id }}">{{ ch.label }}</option>
+            {% endfor %}
+          </datalist>
+        </div>
+
+        <div class="field-grp">
+          <label>5. Celular Destinatario (WhatsApp)</label>
           <input type="text" name="telefono_destino" id="inpTelefono" placeholder="Ej: 3001234567 o +57 300 123 4567">
         </div>
       </div>
 
       <div class="composer-grid">
         <div class="field-grp">
-          <label>5. Sensor o Sistema</label>
+          <label>6. Sensor o Sistema</label>
           <input type="text" name="sensor_nombre" id="inpSensor" value="Sensor ECT (Temperatura Motor)" placeholder="Ej: Sensor O2, Frenos ABS, Aceite...">
         </div>
 
         <div class="field-grp">
-          <label>6. Nivel de Desgaste / Alerta (%)</label>
+          <label>7. Nivel de Desgaste / Alerta (%)</label>
           <input type="number" name="nivel" id="inpNivel" value="85" min="0" max="100">
         </div>
 
         <div class="field-grp" style="grid-column: span 2">
-          <label>7. Asunto del Mensaje</label>
+          <label>8. Asunto del Mensaje</label>
           <input type="text" name="asunto" id="inpAsunto" value="🔴 [FALLA CRÍTICA] Alerta en Sensor ECT (Temperatura Motor) - Revisión inmediata" required>
         </div>
       </div>
 
       <div class="field-grp" style="margin-bottom:1rem">
-        <label>8. Mensaje Detallado / Diagnóstico a Enviar</label>
+        <label>9. Mensaje Detallado / Diagnóstico a Enviar</label>
         <textarea name="mensaje" id="inpMensaje" required>Se detectó una falla crítica en el sistema de refrigeración (Sensor ECT al 85%). Se recomienda detener el vehículo de forma segura y programar revisión técnica inmediata en AutoSen.</textarea>
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem">
         <div>
-          <div style="font:700 .7rem var(--font-mono);color:var(--muted);text-transform:uppercase;letter-spacing:.07em;margin-bottom:.35rem">9. ¿Por qué canales deseas enviarlo?</div>
+          <div style="font:700 .7rem var(--font-mono);color:var(--muted);text-transform:uppercase;letter-spacing:.07em;margin-bottom:.35rem">10. ¿Por qué canales deseas enviarlo?</div>
           <div class="canales-checks">
             <label class="chk-pill"><input type="checkbox" name="canales" value="TELEGRAM" checked> 🤖 Telegram Bot</label>
             <label class="chk-pill"><input type="checkbox" name="canales" value="EMAIL" checked> 📧 Correo Gmail</label>
@@ -206,16 +224,18 @@ tr:last-child td{border:0}tbody tr:hover{background:rgba(255,255,255,.025)}
     <div class="probar-title">🔌 Probar canales</div>
     <p class="probar-sub">Envía un mensaje de verificación (<code>✅ Prueba de conexión AutoSen</code>) para comprobar las credenciales configuradas en <code>.env</code>.</p>
     <div class="probar-grid">
-      <form method="post" action="{% url 'admin_notificaciones_probar' %}">
+      <form method="post" action="{% url 'admin_notificaciones_probar' %}" style="display:inline-flex;gap:.5rem;flex-wrap:wrap;align-items:center">
         {% csrf_token %}
         <input type="hidden" name="canal" value="TELEGRAM">
+        <input type="text" name="telegram_chat_id" class="input-wa" list="listaTelegramChats" value="{{ telegram_chat_defecto }}" placeholder="Chat ID Telegram">
         <button type="submit" class="btn-accion btn-tg">🤖 Probar Telegram</button>
       </form>
 
-      <form method="post" action="{% url 'admin_notificaciones_probar' %}">
+      <form method="post" action="{% url 'admin_notificaciones_probar' %}" style="display:inline-flex;gap:.5rem;flex-wrap:wrap;align-items:center">
         {% csrf_token %}
         <input type="hidden" name="canal" value="EMAIL">
-        <button type="submit" class="btn-accion btn-em" title="Se envía a {{ correo_prueba|default:admin_correo }}">📧 Probar Email ({{ correo_prueba|default:admin_correo }})</button>
+        <input type="email" name="correo_destino" class="input-wa" list="listaCorreos" value="{{ correo_prueba|default:admin_correo }}" placeholder="Correo destino">
+        <button type="submit" class="btn-accion btn-em">📧 Probar Email</button>
       </form>
 
       <form method="post" action="{% url 'admin_notificaciones_probar' %}" style="display:inline-flex;gap:.5rem;flex-wrap:wrap;align-items:center">
@@ -313,10 +333,10 @@ tr:last-child td{border:0}tbody tr:hover{background:rgba(255,255,255,.025)}
 function cargarDatosVehiculo(sel) {
   var opt = sel.options[sel.selectedIndex];
   if (!opt) return;
-  var correo = opt.getAttribute('data-correo');
-  var tel = opt.getAttribute('data-tel');
-  if (correo) document.getElementById('inpCorreo').value = correo;
-  if (tel) document.getElementById('inpTelefono').value = tel;
+  var correo = opt.getAttribute('data-correo') || '';
+  var tel = opt.getAttribute('data-tel') || '';
+  document.getElementById('inpCorreo').value = correo;
+  document.getElementById('inpTelefono').value = tel;
   aplicarPlantilla(document.getElementById('selTipoMsg').value);
 }
 

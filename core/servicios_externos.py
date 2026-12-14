@@ -238,18 +238,63 @@ def _descubrir_chat_id_telegram(token: str) -> str:
     return ""
 
 
-def enviar_telegram(texto: str) -> tuple[bool, str]:
-    """Envía un mensaje HTML mediante Telegram Bot API y devuelve (éxito, detalle)."""
+def listar_chats_telegram() -> list[dict]:
+    """Consulta getUpdates para listar los chats (usuarios/grupos) que han escrito al bot."""
+    if getattr(settings, "EN_PRUEBAS", False):
+        return []
     token = getattr(settings, "TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = getattr(settings, "TELEGRAM_CHAT_ID", "").strip()
-    if token and not chat_id:
-        chat_id = _descubrir_chat_id_telegram(token)
-        if not chat_id:
+    if not token:
+        return []
+    url = f"https://api.telegram.org/bot{token}/getUpdates"
+    vistos: dict[str, dict] = {}
+    try:
+        with urllib.request.urlopen(url, timeout=TIMEOUT_HTTP) as resp:
+            datos = json.loads(resp.read().decode("utf-8"))
+        resultados = datos.get("result") if isinstance(datos, dict) else None
+        if not isinstance(resultados, list):
+            return []
+        for item in reversed(resultados):
+            if not isinstance(item, dict):
+                continue
+            for clave in ("message", "edited_message", "channel_post", "my_chat_member"):
+                bloque = item.get(clave)
+                chat = bloque.get("chat") if isinstance(bloque, dict) else None
+                if not isinstance(chat, dict) or chat.get("id") is None:
+                    continue
+                cid = str(chat["id"])
+                if cid in vistos:
+                    continue
+                nombre = (
+                    chat.get("title")
+                    or f"{chat.get('first_name', '')} {chat.get('last_name', '')}".strip()
+                    or chat.get("username")
+                    or f"Chat {cid}"
+                )
+                username = f"@{chat['username']}" if chat.get("username") else ""
+                vistos[cid] = {
+                    "id": cid,
+                    "nombre": nombre,
+                    "username": username,
+                    "tipo": chat.get("type", "private"),
+                    "label": f"{nombre} {username} ({cid})".replace("  ", " ").strip(),
+                }
+    except Exception:
+        return []
+    return list(vistos.values())
+
+
+def enviar_telegram(texto: str, chat_id: str | None = None) -> tuple[bool, str]:
+    """Envía un mensaje HTML mediante Telegram Bot API al chat_id indicado (o al de .env) y devuelve (éxito, detalle)."""
+    token = getattr(settings, "TELEGRAM_BOT_TOKEN", "").strip()
+    destino_chat = (chat_id or "").strip() or getattr(settings, "TELEGRAM_CHAT_ID", "").strip()
+    if token and not destino_chat:
+        destino_chat = _descubrir_chat_id_telegram(token)
+        if not destino_chat:
             return (
                 False,
                 "Falta el Chat ID: abre tu bot en Telegram, presiona 'Iniciar' (o envíale 'Hola') y vuelve a pulsar Probar Telegram.",
             )
-    if not token or not chat_id:
+    if not token or not destino_chat:
         LOG.info("[TELEGRAM] Envío omitido: Telegram no configurado.")
         return False, "Telegram no configurado"
 
@@ -257,7 +302,7 @@ def enviar_telegram(texto: str) -> tuple[bool, str]:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     carga = json.dumps(
         {
-            "chat_id": chat_id,
+            "chat_id": destino_chat,
             "text": texto_recortado,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
@@ -275,8 +320,8 @@ def enviar_telegram(texto: str) -> tuple[bool, str]:
             cuerpo_raw = respuesta.read().decode("utf-8")
         datos = json.loads(cuerpo_raw)
         if isinstance(datos, dict) and datos.get("ok") is True:
-            LOG.info("[TELEGRAM] Mensaje enviado correctamente al chat %s.", chat_id)
-            return True, "Mensaje enviado a Telegram"
+            LOG.info("[TELEGRAM] Mensaje enviado correctamente al chat %s.", destino_chat)
+            return True, f"Mensaje enviado a Telegram (chat {destino_chat})"
         descripcion = ""
         if isinstance(datos, dict):
             descripcion = str(datos.get("description") or "")

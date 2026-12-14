@@ -653,6 +653,44 @@ class SegundoPlanoYPanelAdminYComandoTests(TestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, ["destino@ejemplo.com"])
 
+    @override_settings(
+        TELEGRAM_BOT_TOKEN="TOK",
+        TELEGRAM_CHAT_ID="-100333",
+        EMAIL_HOST_USER="remitente@gmail.com",
+        EMAIL_HOST_PASSWORD="CLAVE",
+    )
+    @mock.patch("core.servicios_externos.urllib.request.urlopen")
+    def test_envio_manual_admin_a_cualquier_correo_y_chat_telegram(self, mock_urlopen):
+        mock_urlopen.return_value = _respuesta_http({"ok": True})
+        cli_admin = Client(enforce_csrf_checks=True)
+        login_admin(cli_admin, crear_usuario(correo="admin@autosen.com", rol="SUPERADMIN"))
+        cli_admin.get("/admin/notificaciones")
+        csrf = cli_admin.cookies["csrftoken"].value
+
+        mail.outbox.clear()
+        r = cli_admin.post(
+            "/admin/notificaciones/enviar",
+            {
+                "csrfmiddlewaretoken": csrf,
+                "tipo_mensaje": "INFORMATIVO",
+                "correo_destino": "otro_cliente@gmail.com",
+                "telegram_chat_id": "9988776655",
+                "sensor_nombre": "Batería",
+                "nivel": "15",
+                "asunto": "Aviso personalizado",
+                "mensaje": "Mensaje dirigido a otro destinatario",
+                "canales": ["EMAIL", "TELEGRAM"],
+            },
+            follow=True,
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["otro_cliente@gmail.com"])
+        datos_tg = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(datos_tg["chat_id"], "9988776655")
+        self.assertTrue(NotificacionEnviada.objects.filter(canal="EMAIL", destinatario="otro_cliente@gmail.com", estado="ENVIADO").exists())
+        self.assertTrue(NotificacionEnviada.objects.filter(canal="TELEGRAM", destinatario="9988776655", estado="ENVIADO").exists())
+
 
 class DespachoAsincronoTransactionTests(TransactionTestCase):
     """Verifica que NOTIFICACIONES_ASINCRONAS=True despache en un hilo tras on_commit y cierre la conexión."""
