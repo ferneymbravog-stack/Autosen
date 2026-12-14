@@ -28,8 +28,10 @@ urlpatterns = [
     path("admin/usuario/crear", views.usuario_crear, name="admin_usuario_crear"),
     path("admin/usuario/<int:id>/editar", views.usuario_editar, name="admin_usuario_editar"),
     path("admin/usuario/<int:id>/eliminar", views.usuario_eliminar, name="admin_usuario_eliminar"),
-    # Auditoría y Notificaciones
+    # Auditoría, Carga Masiva y Notificaciones
     path("admin/auditoria", views.auditoria_lista, name="admin_auditoria"),
+    path("admin/carga-masiva", views.carga_masiva, name="admin_carga_masiva"),
+    path("admin/carga-masiva/plantilla", views.carga_masiva_plantilla, name="admin_carga_masiva_plantilla"),
     path("admin/notificaciones", views.notificaciones_lista, name="admin_notificaciones"),
     path("admin/notificaciones/probar", views.notificaciones_probar, name="admin_notificaciones_probar"),
     path("admin/notificaciones/enviar", views.notificaciones_enviar, name="admin_notificaciones_enviar"),

@@ -162,6 +162,12 @@ tr:last-child td{border:0}tbody tr{transition:background .2s}tbody tr:hover{back
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>
       Reportes
     </a>
+    {% if not es_soporte %}
+    <a href="{% url 'admin_carga_masiva' %}" class="pill">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      Carga Masiva
+    </a>
+    {% endif %}
     <a href="{% url 'admin_notificaciones' %}" class="pill">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
       Notificaciones <span style="font-size:.65rem;background:rgba(46,196,182,.2);color:var(--teal);padding:1px 6px;border-radius:999px;margin-left:.2rem">{{ totalNotificaciones|default:0 }}</span>
@@ -230,6 +236,9 @@ tr:last-child td{border:0}tbody tr{transition:background .2s}tbody tr:hover{back
       <a href="{% url 'admin_vehiculo_nuevo' %}" class="btn-mini"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11l1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11"/><path d="M3 11h18v3a3 3 0 0 1-3 3h-1v2h-6v-2H6a3 3 0 0 1-3-3v-3z"/></svg>Nuevo vehículo</a>
     {% endif %}
     <a href="{% url 'admin_reportes' %}" class="btn-mini"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>Reportes</a>
+    {% if not es_soporte %}
+    <a href="{% url 'admin_carga_masiva' %}" class="btn-mini" style="border-color:rgba(46,196,182,.45);color:var(--teal)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Carga masiva</a>
+    {% endif %}
   </div>
 </div>
 

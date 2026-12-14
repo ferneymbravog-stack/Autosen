@@ -2,12 +2,15 @@
 from datetime import datetime
 import html
 
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
 from core.auditoria import auditar_autenticacion, registrar_auditoria
 from core.auth import (admin_actual, admin_requerido, cerrar_sesion_admin, cifrar_contrasena,
                        gestion_admin_requerido, iniciar_sesion_admin, superadmin_requerido,
                        verificar_contrasena)
+from core.carga_masiva import (TIPOS_CARGA, analizar_carga_masiva, ejecutar_carga_masiva,
+                               generar_plantilla_carga_masiva, leer_archivo_tabular)
 from core.consultas import igual_mysql, placa_duplicada
 from core.http import metodos, parametro
 from core.models import Alerta, Cliente, NotificacionEnviada, RegistroAuditoria, Sensor, Usuario, Vehiculo
@@ -15,7 +18,8 @@ from core.normalizacion import (normalizar_modelo, normalizar_placa, normalizar_
                                 normalizar_tipo_placa)
 from core.notificaciones import reintentar_notificacion
 from core.patrones.singleton import UmbralesReporte
-from core.servicios_externos import enviar_email, enviar_telegram, enviar_whatsapp, whatsapp_configurado
+from core.servicios_externos import (enviar_email, enviar_telegram, enviar_whatsapp, listar_chats_telegram,
+                                     whatsapp_configurado)
 from core.utilidades import ahora
 from core.validaciones import validar_largos, validar_persona, validar_vehiculo
 
@@ -616,6 +620,8 @@ def notificaciones_lista(request):
         "flash": request.session.pop("flash_notificaciones", None),
         "correo_prueba": correo_prueba,
         "vehiculos_lista": list(Vehiculo.objects.select_related("cliente")),
+        "telegram_chats": listar_chats_telegram(),
+        "telegram_chat_defecto": getattr(settings, "TELEGRAM_CHAT_ID", "").strip(),
     }
     return render(request, "admin/notificaciones.html", contexto)
 
@@ -631,11 +637,13 @@ def notificaciones_probar(request):
     if canal == "TELEGRAM":
         from django.conf import settings
 
-        exito, detalle = enviar_telegram(f"<b>{html.escape(mensaje_prueba)}</b>")
+        chat_id_prueba = (request.POST.get("telegram_chat_id") or "").strip()
+        exito, detalle = enviar_telegram(f"<b>{html.escape(mensaje_prueba)}</b>", chat_id=chat_id_prueba or None)
+        chat_dest = chat_id_prueba or getattr(settings, "TELEGRAM_CHAT_ID", "") or "sin configurar"
         if not getattr(settings, "EN_PRUEBAS", False):
             NotificacionEnviada.objects.create(
                 canal="TELEGRAM",
-                destinatario=getattr(settings, "TELEGRAM_CHAT_ID", "") or "sin configurar",
+                destinatario=chat_dest,
                 asunto="✅ Prueba de conexión AutoSen",
                 mensaje=mensaje_prueba,
                 estado="ENVIADO" if exito else "FALLIDO",
@@ -643,7 +651,7 @@ def notificaciones_probar(request):
             )
         registrar_auditoria(
             request, "TEST", "NOTIFICACION", "TELEGRAM",
-            f"Prueba de canal Telegram ejecutada ({'éxito' if exito else 'fallo'}: {detalle})",
+            f"Prueba de canal Telegram a {chat_dest} ejecutada ({'éxito' if exito else 'fallo'}: {detalle})",
         )
         _guardar_flash_notificaciones(request, exito, f"Telegram: {detalle}")
     elif canal == "EMAIL":
@@ -651,9 +659,10 @@ def notificaciones_probar(request):
 
         correo_admin = (request.admin.correo or "").strip()
         correo_smtp = getattr(settings, "EMAIL_HOST_USER", "").strip()
-        # Si el admin usa el correo interno por defecto (@autosen.com) y hay un Gmail real configurado,
-        # enviamos la prueba al Gmail real para que llegue a la bandeja de entrada.
-        destino_email = correo_smtp if (correo_smtp and correo_admin.endswith("@autosen.com")) else correo_admin
+        correo_manual = (request.POST.get("correo_destino") or "").strip()
+        destino_email = correo_manual or (
+            correo_smtp if (correo_smtp and correo_admin.endswith("@autosen.com")) else correo_admin
+        )
         if not destino_email:
             exito, detalle = False, "Tu cuenta de administrador no tiene un correo válido."
         else:
@@ -835,6 +844,7 @@ def notificaciones_enviar(request):
 
     # 2. TELEGRAM
     if "TELEGRAM" in canales_elegidos:
+        telegram_chat_id = (request.POST.get("telegram_chat_id") or "").strip()
         lineas_tg = [
             f"🤖 <b>AutoSen — {html.escape(tipo_str)}</b>",
             f"{icono_tipo} <b>Asunto:</b> {html.escape(asunto)}",
@@ -845,8 +855,8 @@ def notificaciones_enviar(request):
             f"⏰ <b>Fecha:</b> {fecha_actual:%Y-%m-%d %H:%M:%S}",
         ]
         texto_tg = "\n".join(lineas_tg)[:4000]
-        exito_tg, det_tg = enviar_telegram(texto_tg)
-        chat_id_cfg = getattr(settings, "TELEGRAM_CHAT_ID", "").strip() or "sin configurar"
+        exito_tg, det_tg = enviar_telegram(texto_tg, chat_id=telegram_chat_id or None)
+        chat_id_cfg = telegram_chat_id or getattr(settings, "TELEGRAM_CHAT_ID", "").strip() or "sin configurar"
         NotificacionEnviada.objects.create(
             canal="TELEGRAM",
             destinatario=chat_id_cfg,
@@ -985,3 +995,79 @@ def simular_alerta(request):
         f"Simulación de alerta crítica ejecutada para {v.nombre_vehiculo} ({v.placa}) - Notificaciones multicanal enviadas"
     )
     return redirect("/admin?alerta_simulada=1")
+
+
+# ---------------------------------------------------------------------------
+# Carga Masiva de Datos (SUPERADMIN y ADMIN)
+# ---------------------------------------------------------------------------
+@gestion_admin_requerido
+@metodos("GET", "POST")
+def carga_masiva(request):
+    """Permite importar masivamente clientes, vehículos, sensores y lecturas desde Excel (.xlsx) o CSV."""
+    tipo = (request.POST.get("tipo") or request.GET.get("tipo") or "integral").strip().lower()
+    if tipo not in TIPOS_CARGA:
+        tipo = "integral"
+
+    contexto = {
+        "tipo": tipo,
+        "tipos_carga": TIPOS_CARGA,
+        "resultado": None,
+        "error": "",
+    }
+    if request.method != "POST":
+        return render(request, "admin/carga_masiva.html", contexto)
+
+    archivo = request.FILES.get("archivo")
+    if archivo is None:
+        contexto["error"] = "Selecciona un archivo Excel (.xlsx) o CSV (.csv) para continuar."
+        return render(request, "admin/carga_masiva.html", contexto)
+
+    filas, err_lectura = leer_archivo_tabular(archivo)
+    if err_lectura:
+        contexto["error"] = err_lectura
+        return render(request, "admin/carga_masiva.html", contexto)
+
+    accion = (request.POST.get("accion") or "previsualizar").strip().lower()
+    omitir_errores = request.POST.get("modo_estricto") != "1"
+
+    if accion == "importar":
+        resultado = ejecutar_carga_masiva(tipo, filas, omitir_errores=omitir_errores)
+        if resultado.get("importado"):
+            registrar_auditoria(
+                request,
+                "CARGA_MASIVA",
+                "SISTEMA",
+                tipo.upper(),
+                (
+                    f"Carga masiva [{tipo}] ({archivo.name}): "
+                    f"{resultado['creados_clientes']} cliente(s), "
+                    f"{resultado['creados_vehiculos']} vehículo(s), "
+                    f"{resultado['creados_sensores']} sensor(es), "
+                    f"{resultado['creados_lecturas']} lectura(s) "
+                    f"(errores omitidos: {resultado['errores']})"
+                ),
+            )
+    else:
+        resultado = analizar_carga_masiva(tipo, filas)
+        resultado["importado"] = False
+
+    contexto["resultado"] = resultado
+    contexto["archivo_nombre"] = archivo.name
+    return render(request, "admin/carga_masiva.html", contexto)
+
+
+@gestion_admin_requerido
+@metodos("GET")
+def carga_masiva_plantilla(request):
+    """Descarga una plantilla Excel (.xlsx) o CSV lista para llenar según el tipo de carga elegido."""
+    tipo = (request.GET.get("tipo") or "integral").strip().lower()
+    if tipo not in TIPOS_CARGA:
+        tipo = "integral"
+    formato = (request.GET.get("formato") or "xlsx").strip().lower()
+    if formato not in ("xlsx", "csv"):
+        formato = "xlsx"
+
+    contenido, content_type, nombre_archivo = generar_plantilla_carga_masiva(tipo, formato)
+    respuesta = HttpResponse(contenido, content_type=content_type)
+    respuesta["Content-Disposition"] = f"attachment; filename={nombre_archivo}"
+    return respuesta
